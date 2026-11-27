@@ -13,12 +13,14 @@ import dev.starken.e2ee.crypto.KeyPairBytes
 import dev.starken.e2ee.crypto.PublicKeyBytes
 import dev.starken.e2ee.crypto.SecretBytes
 import dev.starken.e2ee.crypto.SecureRandomSource
+import dev.starken.e2ee.crypto.Sha256
 import dev.starken.e2ee.crypto.SignatureVerifier
 import dev.starken.e2ee.crypto.Signer
 import java.security.GeneralSecurityException
 import java.security.InvalidKeyException
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.security.Signature
 import java.security.spec.InvalidKeySpecException
@@ -158,6 +160,10 @@ public class JcaHmacSha256 : HmacSha256 {
     }
 }
 
+public class JcaSha256 : Sha256 {
+    override fun digest(data: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(data)
+}
+
 public enum class AeadKind(internal val transformation: String, internal val keyAlgorithm: String, internal val suiteId: Int) {
     AES_256_GCM("AES/GCM/NoPadding", "AES", 1),
     CHACHA20_POLY1305("ChaCha20-Poly1305", "ChaCha20", 2),
@@ -220,6 +226,7 @@ public object JvmCryptoSuite {
             signer = JcaEd25519Signer(),
             verifier = JcaEd25519Verifier(),
             kdf = HkdfSha256(JcaHmacSha256()),
+            hash = JcaSha256(),
             aead = JcaAeadCipher(aead),
             random = JcaSecureRandomSource(),
         )

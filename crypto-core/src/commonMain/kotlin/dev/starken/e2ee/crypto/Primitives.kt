@@ -53,6 +53,11 @@ public interface HmacSha256 {
     public fun mac(key: ByteArray, data: ByteArray): ByteArray
 }
 
+/** Хеш с устойчивост на колизии (fingerprints, safety numbers). Не се ползва като KDF или MAC. */
+public interface Sha256 {
+    public fun digest(data: ByteArray): ByteArray
+}
+
 /**
  * Пълен набор примитиви. [suiteId] се обвързва в AAD/подписите, за да не може пакет да бъде
  * интерпретиран под друг cipher suite (1 = X25519/Ed25519/HKDF-SHA256/AES-256-GCM,
@@ -64,6 +69,7 @@ public class CryptoSuite(
     public val signer: Signer,
     public val verifier: SignatureVerifier,
     public val kdf: KeyDerivationFunction,
+    public val hash: Sha256,
     public val aead: AeadCipher,
     public val random: SecureRandomSource,
 )

@@ -40,13 +40,18 @@ Native/FFI провайдър (`:crypto-native`) се добавя по-късн
 - **`SkippedKeyCache.get` + `remove` вместо `getAndRemove`:** иначе фалшифициран пакет може да изгори истински пропуснат ключ.
 - **Domain separation:** всеки KDF/подпис минава през `DomainContext` с каноничен кодиран `info` (версия, purpose, дължини).
 - **`suiteId`** в `CryptoSuite` е предвиден за обвързване в AAD (cipher suite downgrade protection).
+- **Wire формат:** big-endian, фиксиран header от 43 байта (виж KDoc на `WirePacket`), строг декодер: проверка на размер преди парсване, дължини срещу оставащи байтове преди заделяне, без trailing байтове, golden vector в тестовете.
+- **AAD:** инективно кодиране (всяко поле с променлива дължина е length-prefixed), обвързва версия, suiteId, посока (sender→recipient), идентичностни ключове, целия header и app context.
+- **Идентичност:** два ключа — Ed25519 (подписи, trust, safety number) и X25519 (DH в X3DH). DH ключът е вързан към подписващия чрез подписа на signed prekey. XEdDSA (един ключ) остава възможна бъдеща алтернатива.
+- **Bundle валидация:** структура/версия/suite/адрес/възраст -> валидност на DH ключовете (DH с еднократен ключ, нискоредовите се отхвърлят) -> домейн-свързан подпис -> trust решение. Нищо не се записва, one-time prekey не се консумира; `recordIdentity` се вика след успешен handshake.
+- **Safety number v1** (не е съвместим със Signal): итериран SHA-256, 60 цифри, независим от страната; golden вектори са изчислени с Python.
 - **Nonce:** извлича се детерминирано от еднократния message key => уникален по конструкция.
 
 ## Roadmap
 
 1. **(готово)** Скелет, `:crypto-core`, JVM провайдър, `RatchetChain`, кеш, lock manager, тестове.
-2. Wire формат (`WirePacket`, детерминиран бинарен енкодинг) + `AAD` билдър (версия, suiteId, адреси, counters).
-3. Identity/PreKey модели, `PreKeyBundle` подпис/валидация (§6.1–6.2), safety numbers.
+2. **(готово)** Wire формат (`WirePacket`, `BinaryWriter`/`BinaryReader`), `AadBuilder`, `MessageCipher`.
+3. **(готово)** `IdentityKeyPair`, `IdentityKeyStore`, `PreKeyStore`, `PreKeyBundle` (подпис + валидация §6.1–6.2), safety numbers.
 4. X3DH, пълен Double Ratchet (`SessionState`, DH ratchet стъпка, `ProtocolEngine`).
 5. Store интерфейси (`suspend`) + атомарен commit на сесия + skipped keys; SQLDelight имплементация.
 6. Sender keys + epochs (групи); media/attachment ключове.
