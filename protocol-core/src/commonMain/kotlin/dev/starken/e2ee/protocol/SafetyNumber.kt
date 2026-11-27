@@ -2,7 +2,7 @@ package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.Bytes
 import dev.starken.e2ee.crypto.PublicKeyBytes
-import dev.starken.e2ee.crypto.Sha256
+import dev.starken.e2ee.crypto.Sha512
 
 /** 60 цифри (12 групи по 5), еднакви и при двете страни. */
 public class SafetyNumber internal constructor(public val digits: String) {
@@ -21,29 +21,35 @@ public class SafetyNumber internal constructor(public val digits: String) {
 }
 
 /**
- * Safety number v1 (НЕ е съвместим със Signal). За всяка страна:
+ * Safety number, съвместим със Signal (libsignal `NumericFingerprintGenerator`, displayable fingerprint).
+ * Проверен срещу публичния тестов вектор на libsignal (виж SafetyNumberTest).
  *
+ * За всяка страна:
  * ```
- * h0 = SHA256("starken-e2ee/safety-number" || u16(1) || identityKey || u32(len) || userId)
- * h(i+1) = SHA256(h(i) || identityKey)           (iterations пъти, по подразбиране 5200)
- * цифри = 6 x ( 40-битово big-endian число от 5 байта на h  mod 100000, допълнено до 5 цифри )
+ * key33 = 0x05 || identityKey[32]                     (Signal сериализира Curve25519 ключ с type byte 0x05)
+ * h0    = u16be(0) || key33 || stableIdentifier        (fingerprint version = 0)
+ * h(i+1)= SHA-512(h(i) || key33)                       (5200 итерации)
+ * цифри = 6 x ( big-endian число от 5 байта на h (първите 30 байта) mod 100000, допълнено до 5 цифри )
  * ```
- * Двата 30-цифрени низа се подреждат лексикографски и се слепват — резултатът не зависи от страната.
- * Идентификаторът е userId (не deviceId): safety number описва идентичността на човека, не устройството.
+ * Двата 30-цифрени низа се подреждат лексикографски и се слепват.
+ *
+ * ВАЖНО за реална съвместимост със Signal клиент:
+ *  - [stableIdentifier] е байтовете, които ползва приложението (при Signal: E.164 номер като UTF-8 или ACI);
+ *  - ключът трябва да е Curve25519 идентичният ключ, какъвто е в Signal. В нашия модел това е
+ *    `IdentityPublicKeys.dhKey` (X25519), НЕ Ed25519 `signingKey` — Ed25519 ключ дава други цифри.
  */
 public class SafetyNumberGenerator(
-    private val sha256: Sha256,
+    private val sha512: Sha512,
     private val iterations: Int = DEFAULT_ITERATIONS,
 ) {
     init {
         require(iterations >= 1) { "iterations must be positive" }
     }
 
-    public fun fingerprint(userId: String, identityKey: PublicKeyBytes): String {
-        val key = identityKey.copyBytes()
-        val user = userId.encodeToByteArray()
-        var h = sha256.digest(Bytes.concat(LABEL, Bytes.u16be(VERSION), key, Bytes.u32be(user.size), user))
-        repeat(iterations) { h = sha256.digest(Bytes.concat(h, key)) }
+    public fun fingerprint(stableIdentifier: ByteArray, identityKey: PublicKeyBytes): String {
+        val key33 = Bytes.concat(byteArrayOf(DJB_TYPE), identityKey.copyBytes())
+        var h = Bytes.concat(Bytes.u16be(FINGERPRINT_VERSION), key33, stableIdentifier)
+        repeat(iterations) { h = sha512.digest(Bytes.concat(h, key33)) }
         val out = StringBuilder(DIGITS_PER_PARTY)
         for (chunk in 0 until CHUNKS) {
             var v = 0L
@@ -54,24 +60,36 @@ public class SafetyNumberGenerator(
     }
 
     public fun generate(
-        localUserId: String,
+        localStableIdentifier: ByteArray,
         localIdentityKey: PublicKeyBytes,
-        remoteUserId: String,
+        remoteStableIdentifier: ByteArray,
         remoteIdentityKey: PublicKeyBytes,
     ): SafetyNumber {
-        val a = fingerprint(localUserId, localIdentityKey)
-        val b = fingerprint(remoteUserId, remoteIdentityKey)
-        return SafetyNumber(if (a <= b) a + b else b + a)
+        val local = fingerprint(localStableIdentifier, localIdentityKey)
+        val remote = fingerprint(remoteStableIdentifier, remoteIdentityKey)
+        return SafetyNumber(if (local <= remote) local + remote else remote + local)
     }
+
+    /** Удобство: stable identifier като UTF-8 низ (напр. E.164 номер). */
+    public fun generate(
+        localStableIdentifier: String,
+        localIdentityKey: PublicKeyBytes,
+        remoteStableIdentifier: String,
+        remoteIdentityKey: PublicKeyBytes,
+    ): SafetyNumber =
+        generate(
+            localStableIdentifier.encodeToByteArray(), localIdentityKey,
+            remoteStableIdentifier.encodeToByteArray(), remoteIdentityKey,
+        )
 
     public companion object {
         public const val DEFAULT_ITERATIONS: Int = 5_200
-        private const val VERSION = 1
+        private const val FINGERPRINT_VERSION = 0
+        private const val DJB_TYPE: Byte = 0x05
         private const val CHUNKS = 6
         private const val CHUNK_BYTES = 5
         private const val DIGITS_PER_CHUNK = 5
         private const val DIGITS_PER_PARTY = CHUNKS * DIGITS_PER_CHUNK
         private const val MODULUS = 100_000L
-        private val LABEL: ByteArray = "starken-e2ee/safety-number".encodeToByteArray()
     }
 }

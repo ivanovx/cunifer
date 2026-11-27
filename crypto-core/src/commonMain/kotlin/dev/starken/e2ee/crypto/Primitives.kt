@@ -53,8 +53,8 @@ public interface HmacSha256 {
     public fun mac(key: ByteArray, data: ByteArray): ByteArray
 }
 
-/** Хеш с устойчивост на колизии (fingerprints, safety numbers). Не се ползва като KDF или MAC. */
-public interface Sha256 {
+/** SHA-512 (fingerprints, safety numbers — съвместимо със Signal). Не се ползва като KDF или MAC. */
+public interface Sha512 {
     public fun digest(data: ByteArray): ByteArray
 }
 
@@ -69,7 +69,7 @@ public class CryptoSuite(
     public val signer: Signer,
     public val verifier: SignatureVerifier,
     public val kdf: KeyDerivationFunction,
-    public val hash: Sha256,
+    public val sha512: Sha512,
     public val aead: AeadCipher,
     public val random: SecureRandomSource,
 )
