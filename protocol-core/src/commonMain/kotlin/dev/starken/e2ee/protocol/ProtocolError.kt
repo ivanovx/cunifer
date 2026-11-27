@@ -1,0 +1,24 @@
+package dev.starken.e2ee.protocol
+
+/**
+ * Типизирани протоколни грешки (fail closed). Съобщенията и полетата НИКОГА не съдържат
+ * ключове, nonce-ове, plaintext или сурови payload-и — безопасни са за логване.
+ */
+public sealed class ProtocolError(message: String, cause: Throwable? = null) : Exception(message, cause) {
+    public class UntrustedIdentity(cause: Throwable? = null) : ProtocolError("Remote identity key is not trusted", cause)
+    public class InvalidSignature(cause: Throwable? = null) : ProtocolError("Signature verification failed", cause)
+    public class InvalidPublicKey(cause: Throwable? = null) : ProtocolError("Invalid public key", cause)
+    public class SessionNotFound(cause: Throwable? = null) : ProtocolError("Session not found", cause)
+    public class HandshakeFailed(cause: Throwable? = null) : ProtocolError("Handshake failed", cause)
+    public class MissingSenderKey(cause: Throwable? = null) : ProtocolError("Sender key not available", cause)
+    public class KeyExpiredOrRotated(cause: Throwable? = null) : ProtocolError("Key expired or rotated", cause)
+    public class UnsupportedVersion(public val version: Int, cause: Throwable? = null) :
+        ProtocolError("Unsupported protocol version", cause)
+    public class MalformedPacket(cause: Throwable? = null) : ProtocolError("Malformed packet", cause)
+    public class ReplayDetected(cause: Throwable? = null) : ProtocolError("Replay detected", cause)
+    public class SkippedWindowExceeded(public val requested: Long, public val limit: Int, cause: Throwable? = null) :
+        ProtocolError("Skipped message window exceeded", cause)
+    public class AeadAuthenticationFailed(cause: Throwable? = null) : ProtocolError("Message authentication failed", cause)
+    public class StorageError(cause: Throwable? = null) : ProtocolError("Storage failure", cause)
+    public class OperationTimeout(cause: Throwable? = null) : ProtocolError("Operation timed out", cause)
+}
