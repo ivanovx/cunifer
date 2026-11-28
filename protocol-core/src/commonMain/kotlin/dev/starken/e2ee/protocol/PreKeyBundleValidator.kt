@@ -33,7 +33,7 @@ public class ValidatedPreKeyBundle(
  * запис на идентичността ([IdentityKeyStore.recordIdentity]) прави извикващият след успешен handshake.
  *
  * Ред: структура/версия/suite/адрес/възраст -> валидност на DH ключовете -> домейн-свързан подпис ->
- * trust решение. Подписът се проверява преди trust, за да не се питат стореве за непотвърдени данни;
+ * trust решение (по ПОТРЕБИТЕЛ: всички устройства на един потребител споделят идентичност). Подписът се проверява преди trust, за да не се питат стореве за непотвърдени данни;
  * сам по себе си подписът доказва само вътрешна консистентност — самоличността идва от trust решението.
  */
 public class PreKeyBundleValidator(
@@ -66,7 +66,7 @@ public class PreKeyBundleValidator(
         }
         if (!valid) throw ProtocolError.InvalidSignature()
 
-        val trust = identities.evaluateTrust(expectedPeer, bundle.identitySigningKey)
+        val trust = identities.evaluateTrust(expectedPeer.userId, IdentityPublicKeys(bundle.identitySigningKey, bundle.identityDhKey))
         if (trust == TrustDecision.UNTRUSTED_CHANGED_KEY && policy.identityChangePolicy == IdentityChangePolicy.REJECT) {
             throw ProtocolError.UntrustedIdentity()
         }

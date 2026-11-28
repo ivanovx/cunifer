@@ -9,26 +9,40 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PreKeyBundleValidatorTest {
     private val suite = JvmCryptoSuite.create()
     private val factory = PreKeyFactory(suite)
-
-    private val bobAddr = PeerAddress("bob", 2)
-    private val bobIdentity = IdentityKeyPair.generate(suite)
-    private val bobReg = 4242
     private val now = 1_800_000_000_000L
 
+    // Боб е един потребител с ЕДНА идентичност и две устройства.
+    private val bobIdentity = IdentityKeyPair.generate(suite)
+    private val bobAddr = PeerAddress("bob", 2)
+    private val bobPhone = PeerAddress("bob", 3)
+    private val bobReg = 4242
+
+    // Алиса също има идентичност, споделена между устройствата ѝ; това е устройство 1.
     private val aliceIdentity = IdentityKeyPair.generate(suite)
-    private val aliceStore = InMemoryIdentityKeyStore(aliceIdentity, 1)
+    private val aliceStore = InMemoryIdentityKeyStore(PeerAddress("alice", 1), aliceIdentity, 1)
     private val validator = PreKeyBundleValidator(suite, aliceStore)
 
-    private fun bobBundle(ts: Long = now, withOtp: Boolean = true): PreKeyBundle {
-        val spk = factory.generateSignedPreKey(bobIdentity, bobAddr, bobReg, 7, ts)
+    private fun bundleFor(
+        identity: IdentityKeyPair,
+        address: PeerAddress,
+        reg: Int = bobReg,
+        ts: Long = now,
+        withOtp: Boolean = true,
+    ): PreKeyBundle {
+        val spk = factory.generateSignedPreKey(identity, address, reg, 7, ts)
         val otp = if (withOtp) factory.generateOneTimePreKeys(100, 1).single() else null
-        return factory.buildBundle(bobAddr, bobReg, bobIdentity, spk, otp)
+        return factory.buildBundle(address, reg, identity, spk, otp)
     }
+
+    private fun bobBundle(ts: Long = now, withOtp: Boolean = true) = bundleFor(bobIdentity, bobAddr, ts = ts, withOtp = withOtp)
+
+    private fun keysOf(b: PreKeyBundle) = IdentityPublicKeys(b.identitySigningKey, b.identityDhKey)
 
     /** Нов bundle със заменени полета и СЪЩИЯ подпис — за тест на tamper-detection. */
     private fun PreKeyBundle.with(
@@ -53,13 +67,67 @@ class PreKeyBundleValidatorTest {
     @Test
     fun validBundleIsAcceptedAsFirstUseThenTrusted() = runTest {
         val bundle = bobBundle()
-        // и през wire кодирането
-        val decoded = PreKeyBundle.decode(bundle.encode())
+        val decoded = PreKeyBundle.decode(bundle.encode()) // и през wire кодирането
         assertEquals(TrustDecision.FIRST_USE, validator.validate(bobAddr, decoded, now).trust)
 
-        aliceStore.recordIdentity(bobAddr, bundle.identitySigningKey)
+        aliceStore.recordIdentity(bobAddr.userId, keysOf(bundle))
         assertEquals(TrustDecision.TRUSTED, validator.validate(bobAddr, decoded, now).trust)
     }
+
+    // ---- multi-device: доверието е по потребител ----
+
+    @Test
+    fun secondDeviceOfTrustedUserIsTrustedWithoutNewTofu() = runTest {
+        val first = bobBundle()
+        assertEquals(TrustDecision.FIRST_USE, validator.validate(bobAddr, first, now).trust)
+        aliceStore.recordIdentity(bobAddr.userId, keysOf(first))
+
+        // друго устройство на Боб: собствени prekeys и registrationId, СЪЩАТА идентичност
+        val phone = bundleFor(bobIdentity, bobPhone, reg = 9001)
+        assertEquals(TrustDecision.TRUSTED, validator.validate(bobPhone, phone, now).trust)
+        assertEquals(keysOf(first), aliceStore.getRemoteIdentity("bob"))
+    }
+
+    @Test
+    fun deviceWithDifferentIdentityIsFlaggedEvenIfUserIsKnown() = runTest {
+        aliceStore.recordIdentity("bob", keysOf(bobBundle()))
+        val rogue = bundleFor(IdentityKeyPair.generate(suite), bobPhone, reg = 9001)
+        assertFailsWith<ProtocolError.UntrustedIdentity> { validator.validate(bobPhone, rogue, now) }
+    }
+
+    @Test
+    fun sameSigningKeyButDifferentDhKeyIsAChangedIdentity() = runTest {
+        val b = bobBundle()
+        aliceStore.recordIdentity("bob", keysOf(b))
+        // валиден подпис от истинския подписващ ключ, но с друг DH идентичен ключ
+        val evilDh = freshDh()
+        val payload = PreKeyBundle.signedPayload(
+            b.address, b.registrationId, b.identitySigningKey, evilDh,
+            b.signedPreKeyId, b.signedPreKey, b.signedPreKeyTimestampMillis,
+        )
+        val sig = suite.signer.sign(bobIdentity.signing.privateKey, payload, PreKeyBundle.signingDomain(1, suite.suiteId))
+        val forged = b.with(identityDhKey = evilDh, signature = sig)
+        assertFailsWith<ProtocolError.UntrustedIdentity> { validator.validate(bobAddr, forged, now) }
+    }
+
+    @Test
+    fun ownOtherDevicesAreTrustedAutomaticallyAndForeignKeysAreNot() = runTest {
+        val mine = PeerAddress("alice", 2)
+        val ownDevice = bundleFor(aliceIdentity, mine, reg = 55)
+        assertEquals(TrustDecision.TRUSTED, validator.validate(mine, ownDevice, now).trust)
+
+        val impostor = bundleFor(IdentityKeyPair.generate(suite), mine, reg = 55)
+        assertFailsWith<ProtocolError.UntrustedIdentity> { validator.validate(mine, impostor, now) }
+    }
+
+    @Test
+    fun ownAccountIdentityCannotBeOverwritten() = runTest {
+        assertFailsWith<IllegalArgumentException> {
+            aliceStore.recordIdentity("alice", IdentityKeyPair.generate(suite).publicKeys)
+        }
+    }
+
+    // ---- останалата валидация ----
 
     @Test
     fun bundleWithoutOneTimePreKeyIsValid() = runTest {
@@ -83,10 +151,11 @@ class PreKeyBundleValidatorTest {
     }
 
     @Test
-    fun signatureIsBoundToAddress() = runTest {
-        val other = PeerAddress("mallory", 2)
-        // подписът е за bob.2; подаваме го като bundle на mallory.2 и очакваме mallory.2
-        assertFailsWith<ProtocolError.InvalidSignature> { validator.validate(other, bobBundle().with(address = other), now) }
+    fun signatureIsBoundToTheDeviceAddress() = runTest {
+        // подписът е за bob.2; същият bundle, представен като bob.3, не минава
+        assertFailsWith<ProtocolError.InvalidSignature> {
+            validator.validate(bobPhone, bobBundle().with(address = bobPhone), now)
+        }
     }
 
     @Test
@@ -111,7 +180,7 @@ class PreKeyBundleValidatorTest {
     @Test
     fun structuralChecks() = runTest {
         val b = bobBundle()
-        assertFailsWith<ProtocolError.HandshakeFailed> { validator.validate(PeerAddress("bob", 3), b, now) }
+        assertFailsWith<ProtocolError.HandshakeFailed> { validator.validate(PeerAddress("bob", 99), b, now) }
         assertFailsWith<ProtocolError.HandshakeFailed> { validator.validate(bobAddr, b.with(suiteId = 2), now) }
     }
 
@@ -138,22 +207,21 @@ class PreKeyBundleValidatorTest {
     fun changedIdentityIsRejectedOrFlaggedByPolicyAndNothingIsStored() = runTest {
         val bundle = bobBundle()
         val impostor = IdentityKeyPair.generate(suite)
-        aliceStore.recordIdentity(bobAddr, impostor.signing.publicKey) // запазена е друга идентичност
+        aliceStore.recordIdentity("bob", impostor.publicKeys) // запазена е друга идентичност
 
         assertFailsWith<ProtocolError.UntrustedIdentity> { validator.validate(bobAddr, bundle, now) }
 
         val lenient = PreKeyBundleValidator(suite, aliceStore, BundlePolicy(identityChangePolicy = IdentityChangePolicy.ALLOW_WITH_FLAG))
         assertEquals(TrustDecision.UNTRUSTED_CHANGED_KEY, lenient.validate(bobAddr, bundle, now).trust)
-        // валидацията не презаписва запазената идентичност
-        assertEquals(impostor.signing.publicKey, aliceStore.getRemoteIdentity(bobAddr))
+        assertEquals(impostor.publicKeys, aliceStore.getRemoteIdentity("bob")) // не е презаписана
     }
 
     @Test
     fun failedValidationLeavesStoresUntouched() = runTest {
         val bundle = bobBundle()
         runCatching { validator.validate(bobAddr, bundle.with(registrationId = 1), now) }
-        assertEquals(null, aliceStore.getRemoteIdentity(bobAddr))
-        assertEquals(TrustDecision.FIRST_USE, aliceStore.evaluateTrust(bobAddr, bundle.identitySigningKey))
+        assertNull(aliceStore.getRemoteIdentity("bob"))
+        assertEquals(TrustDecision.FIRST_USE, aliceStore.evaluateTrust("bob", keysOf(bundle)))
     }
 }
 

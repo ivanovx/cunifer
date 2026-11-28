@@ -1,6 +1,9 @@
 package dev.starken.e2ee.protocol
 
-/** Адресира конкретно устройство (multi-device: сесиите са по (локално устройство, потребител, устройство)). */
+/**
+ * Адресира конкретно УСТРОЙСТВО на потребител. Сесиите и prekeys са по устройство; идентичността и доверието
+ * са по потребител ([userId]) — един потребител може да ползва много устройства.
+ */
 public data class PeerAddress(public val userId: String, public val deviceId: Int) {
     init {
         require(userId.isNotEmpty() && userId.length <= MAX_USER_ID_LENGTH) { "invalid userId" }
@@ -21,6 +24,8 @@ public data class ProtocolLimits(
     public val maxPacketBytes: Int = 1 shl 20,
     public val lockTimeoutMillis: Long = 5_000,
     public val skippedKeyTtlMillis: Long = 7L * 24 * 60 * 60 * 1000,
+    /** Колко стари сесии към един peer се пазят за закъснели съобщения и едновременно инициирани сесии. */
+    public val maxArchivedSessions: Int = 5,
 ) {
     init {
         require(maxSkippedMessagesPerChain >= 0)
@@ -28,6 +33,7 @@ public data class ProtocolLimits(
         require(maxPacketBytes >= 1)
         require(lockTimeoutMillis >= 1)
         require(skippedKeyTtlMillis >= 1)
+        require(maxArchivedSessions >= 0)
     }
 
     public companion object {

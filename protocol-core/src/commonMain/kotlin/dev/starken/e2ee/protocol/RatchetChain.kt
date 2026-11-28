@@ -22,6 +22,17 @@ public class ChainAdvance(
     }
 }
 
+/** Резултат от [RatchetChain.skipTo]: веригата след пропускането и ключовете на пропуснатите съобщения. */
+public class ChainSkip(
+    public val chainAfter: RatchetChain,
+    public val skipped: List<ChainMessage>,
+) : AutoCloseable {
+    override fun close() {
+        chainAfter.close()
+        skipped.forEach { it.seed.wipe() }
+    }
+}
+
 /** Симетрична верига (CKs или CKr). [counter] е номерът на СЛЕДВАЩОТО съобщение (Ns / Nr). */
 public class RatchetChain(chainKey: SecretBytes, counter: Long = 0L) : AutoCloseable {
     private var key: SecretBytes = chainKey
@@ -62,6 +73,26 @@ public class RatchetChain(chainKey: SecretBytes, counter: Long = 0L) : AutoClose
             repeat(gap.toInt()) { skipped += work.step(kdf) }
             val message = work.step(kdf)
             return ChainAdvance(work, skipped, message)
+        } catch (t: Throwable) {
+            skipped.forEach { it.seed.wipe() }
+            work.close()
+            throw t
+        }
+    }
+
+    /**
+     * Извежда ключовете за номера в [counter, target) върху КОПИЕ (за да се запазят пропуснатите съобщения на
+     * стара верига при DH ratchet стъпка; [target] е PN от header-а). Ако [target] <= [counter], няма какво да се пропуска.
+     */
+    public fun skipTo(target: Long, maxSkip: Int, kdf: RatchetKdf): ChainSkip {
+        if (target < 0) throw ProtocolError.MalformedPacket()
+        val gap = if (target > counter) target - counter else 0L
+        if (gap > maxSkip) throw ProtocolError.SkippedWindowExceeded(gap, maxSkip)
+        val work = copy()
+        val skipped = ArrayList<ChainMessage>(gap.toInt())
+        try {
+            repeat(gap.toInt()) { skipped += work.step(kdf) }
+            return ChainSkip(work, skipped)
         } catch (t: Throwable) {
             skipped.forEach { it.seed.wipe() }
             work.close()

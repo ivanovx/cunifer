@@ -4,9 +4,10 @@ import dev.starken.e2ee.crypto.AeadCipher
 import dev.starken.e2ee.crypto.ProtocolVersion
 import dev.starken.e2ee.crypto.PublicKeyBytes
 
-/** Код 2 е резервиран за PREKEY_MESSAGE (първо съобщение с X3DH данни) — добавя се с X3DH. */
+/** MESSAGE е [WirePacket]; PREKEY_MESSAGE (първо съобщение с X3DH данни) има собствен формат — виж [PreKeyMessage]. */
 public enum class PacketType(public val code: Int) {
     MESSAGE(1),
+    PREKEY_MESSAGE(2),
     ;
 
     public companion object {
@@ -45,6 +46,7 @@ public class WirePacket(
     init {
         require(version in 0..255) { "version must fit in one byte" }
         require(suiteId in 1..255) { "suiteId must be 1..255" }
+        require(packetType == PacketType.MESSAGE) { "WirePacket carries MESSAGE only" }
         require(previousCounter in 0..MAX_COUNTER) { "previousCounter out of range" }
         require(counter in 0..MAX_COUNTER) { "counter out of range" }
         require(ciphertextBytes.size >= AeadCipher.TAG_SIZE) { "ciphertext shorter than the AEAD tag" }
@@ -120,6 +122,7 @@ public class WirePacket(
             val suiteId = r.u8()
             if (suiteId == 0) throw ProtocolError.MalformedPacket()
             val type = PacketType.fromCode(r.u8()) ?: throw ProtocolError.MalformedPacket()
+            if (type != PacketType.MESSAGE) throw ProtocolError.MalformedPacket()
             val ratchetKey = PublicKeyBytes(r.bytes(PublicKeyBytes.SIZE))
             val previousCounter = r.u32()
             val counter = r.u32()

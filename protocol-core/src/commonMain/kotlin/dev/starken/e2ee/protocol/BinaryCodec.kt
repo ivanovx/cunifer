@@ -51,6 +51,12 @@ public class BinaryWriter(initialCapacity: Int = 128) {
 
     public fun toByteArray(): ByteArray = buffer.copyOf(size)
 
+    /** Занулява вътрешния буфер — извиквай, когато в него е имало секретен материал. */
+    public fun wipe() {
+        buffer.fill(0)
+        size = 0
+    }
+
     private fun ensure(extra: Int) {
         val needed = size + extra
         check(needed >= 0) { "buffer overflow" }

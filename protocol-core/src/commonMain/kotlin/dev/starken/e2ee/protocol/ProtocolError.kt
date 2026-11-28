@@ -21,4 +21,7 @@ public sealed class ProtocolError(message: String, cause: Throwable? = null) : E
     public class AeadAuthenticationFailed(cause: Throwable? = null) : ProtocolError("Message authentication failed", cause)
     public class StorageError(cause: Throwable? = null) : ProtocolError("Storage failure", cause)
     public class OperationTimeout(cause: Throwable? = null) : ProtocolError("Operation timed out", cause)
+    public class ProvisioningFailed(cause: Throwable? = null) : ProtocolError("Device linking failed", cause)
+    public class DeviceListUnavailable(cause: Throwable? = null) : ProtocolError("Device list is not available", cause)
+    public class InvalidDeviceList(cause: Throwable? = null) : ProtocolError("Invalid device list", cause)
 }
