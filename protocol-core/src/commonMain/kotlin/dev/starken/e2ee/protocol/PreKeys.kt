@@ -31,12 +31,15 @@ public class OneTimePreKeyRecord(
  * (spec §6.2: при грешка не се консумира нищо).
  */
 public interface PreKeyStore {
+    /** Сторът пази СОБСТВЕНО копие; извикващият запазва собствеността върху [record]. */
     public suspend fun storeSignedPreKey(record: SignedPreKeyRecord)
 
+    /** Връща НЕЗАВИСИМО копие — извикващият го затваря ([AutoCloseable]) след употреба. */
     public suspend fun loadSignedPreKey(keyId: Int): SignedPreKeyRecord?
 
     public suspend fun storeOneTimePreKeys(records: List<OneTimePreKeyRecord>)
 
+    /** Връща НЕЗАВИСИМО копие — извикващият го затваря след употреба. */
     public suspend fun loadOneTimePreKey(keyId: Int): OneTimePreKeyRecord?
 
     /** Атомарно: `true` точно веднъж за даден id; ключът се зануллява. */
@@ -51,16 +54,18 @@ public class InMemoryPreKeyStore : PreKeyStore {
     private val oneTime = HashMap<Int, OneTimePreKeyRecord>()
 
     override suspend fun storeSignedPreKey(record: SignedPreKeyRecord) {
-        mutex.withLock { signed[record.id] = record }
+        mutex.withLock { signed.put(record.id, copyOf(record))?.close() }
     }
 
-    override suspend fun loadSignedPreKey(keyId: Int): SignedPreKeyRecord? = mutex.withLock { signed[keyId] }
+    override suspend fun loadSignedPreKey(keyId: Int): SignedPreKeyRecord? =
+        mutex.withLock { signed[keyId]?.let { copyOf(it) } }
 
     override suspend fun storeOneTimePreKeys(records: List<OneTimePreKeyRecord>) {
-        mutex.withLock { records.forEach { oneTime[it.id] = it } }
+        mutex.withLock { records.forEach { oneTime.put(it.id, copyOf(it))?.close() } }
     }
 
-    override suspend fun loadOneTimePreKey(keyId: Int): OneTimePreKeyRecord? = mutex.withLock { oneTime[keyId] }
+    override suspend fun loadOneTimePreKey(keyId: Int): OneTimePreKeyRecord? =
+        mutex.withLock { oneTime[keyId]?.let { copyOf(it) } }
 
     override suspend fun consumeOneTimePreKey(keyId: Int): Boolean =
         mutex.withLock {
@@ -70,6 +75,12 @@ public class InMemoryPreKeyStore : PreKeyStore {
         }
 
     override suspend fun oneTimePreKeyCount(): Int = mutex.withLock { oneTime.size }
+
+    private fun copyOf(r: SignedPreKeyRecord) =
+        SignedPreKeyRecord(r.id, KeyPairBytes(r.keyPair.privateKey.copy(), r.keyPair.publicKey), r.timestampMillis, r.signature)
+
+    private fun copyOf(r: OneTimePreKeyRecord) =
+        OneTimePreKeyRecord(r.id, KeyPairBytes(r.keyPair.privateKey.copy(), r.keyPair.publicKey))
 }
 
 /** Генерира и подписва prekeys и сглобява публичния [PreKeyBundle] (spec §6.1). */

@@ -10,6 +10,7 @@ Signal-style E2EE ядро (X3DH + Double Ratchet + sender keys) на Kotlin Mul
 | Kotlin | 2.4.21 |
 | Gradle | 9.9.2 (препоръчан patch; 9.9.0/9.9.1 имат публикувани security fix-ове) |
 | kotlinx-coroutines | 1.11.0 |
+| SQLDelight | 2.3.2 (март 2026; съвместимостта с Kotlin 2.4.x не е проверена — при проблем опитай по-нова версия) |
 | JUnit | 6.1.3 |
 | JDK | 17+ (jvmTarget 17) |
 
@@ -30,6 +31,7 @@ gradle wrapper --gradle-version 9.9.2   # еднократно, генерира
 | `:crypto-core` | Само примитиви: `SecretBytes`, `DomainContext`, интерфейси (`KeyAgreement`, `Signer`, `AeadCipher`, ...), `HkdfSha256` в чист Kotlin. Не знае за сесии/peer-ове. |
 | `:crypto-provider-jvm` | JCA провайдър: X25519, Ed25519, HMAC-SHA256, AES-256-GCM / ChaCha20-Poly1305. |
 | `:protocol-core` | `ProtocolError`, `ProtocolLimits`, `RatchetKdf`, `RatchetChain`, `SkippedKeyCache`, `SessionLockManager`. |
+| `:storage-sqldelight` | `BlobStore` върху SQLite през SQLDelight (JVM; Android/native — добави таргет и драйвер). Една таблица, схемата се създава идемпотентно. |
 | `build-logic` | Convention plugin `e2ee.kmp-library` (explicit API, JVM 17, JUnit Platform). |
 
 Native/FFI провайдър (`:crypto-native`) се добавя по-късно зад същите интерфейси.
@@ -53,6 +55,9 @@ Native/FFI провайдър (`:crypto-native`) се добавя по-късн
 - **Сесии:** `SessionRecord` = текуща + ограничен архив (`maxArchivedSessions`). При дешифриране се пробват всички; успешната става текуща (така се решават едновременно инициирани сесии и закъснели съобщения след повторно установяване).
 - **Commit ред (дешифриране):** пропуснати ключове в кеша -> запис на сесията -> консумиране на one-time prekey -> запис на идентичността; всяка стъпка е идемпотентна. Стореве за сесии и кеш са отделни интерфейси, затова не са една транзакция (виж Milestone 5).
 - **Известно свойство на X3DH:** без one-time prekey първото съобщение може да бъде преиграно от нападател, докато signed prekey-ят съществува (след съобщение по обикновения път replay се хваща от броячите).
+- **Сторидж:** всичко стои върху `BlobStore` (транзакционен key-value). Логиката (формат, шифроване, изселване, атомарност) се тества без SQL върху `InMemoryBlobStore`; SQLDelight модулът е тънък адаптер. Стойностите са шифровани с `AeadAtRestProtector`: за всеки blob нова случайна сол -> HKDF -> отделен ключ и nonce; AAD вързва blob-а към "таблица|ключ" (не може да се размени между редове). Главният ключ идва от приложението (Android Keystore, Keychain, ...).
+- **Атомарност:** `PersistentSessionStore.commit` записва сесията и промените в кеша на пропуснатите ключове в една транзакция; `ProtocolEngine` го ползва автоматично, когато сесийният стор е `TransactionalSessionStore`. Кеш с TTL по стенен часовник и изселване на най-старите; пропуснатите ключове на изтрита сесия се чистят.
+- **Ограничения на сторидж слоя:** (1) не се засича връщане на ЦЯЛАТА база към по-стар валиден snapshot; (2) JVM/JCA не позволява надеждно зануляване на ключове в паметта; (3) SQLDelight транзакциите са блокиращи — вика се от IO диспечер; (4) за файлови бази още не са настроени SQLite pragma-и (WAL, synchronous) — виж Milestone 6.
 - **Nonce:** извлича се детерминирано от еднократния message key => уникален по конструкция.
 
 ## Roadmap
@@ -62,7 +67,7 @@ Native/FFI провайдър (`:crypto-native`) се добавя по-късн
 3. **(готово)** `IdentityKeyPair`, `IdentityKeyStore`, `PreKeyStore`, `PreKeyBundle` (подпис + валидация §6.1–6.2), safety numbers.
 3a. **(готово)** Device linking (provisioning), списък на устройства (`DeviceDirectory`, `DeviceListReconciler`) и fan-out (`FanOutPlanner`, `FanOutExecutor`).
 4. **(готово)** X3DH (`PreKeyMessage`, инициатор и отговаряща страна), пълен Double Ratchet (`SessionState`, DH ratchet стъпка), `SessionStore`, `ProtocolEngine` — край до край, с разбъркани/загубени/подправени съобщения.
-5. Store интерфейси (`suspend`) + атомарен commit на сесия + skipped keys; SQLDelight имплементация.
+5. **(готово)** Постоянен сторидж: версиониран двоичен формат (`StateCodec`), шифроване в покой (`AeadAtRestProtector`), `BlobStore` с транзакции, `PersistentState` (сесии + пропуснати ключове в ЕДНА транзакция, prekeys, идентичности, устройства), SQLDelight модул.
 6. Sender keys + epochs (групи); media/attachment ключове.
 7. Native провайдър (Rust/libsodium през C interop) и native таргети (linuxX64, macosArm64, iosArm64, androidTarget).
 8. Тест вектори, fuzzing на парсера, property-based тестове, външен криптографски одит преди продукционна употреба.

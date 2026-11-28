@@ -1,0 +1,20 @@
+-- Една таблица: (таблица, ключ) -> стойност. Стойностите са вече шифровани от AtRestProtector.
+CREATE TABLE IF NOT EXISTS kv (
+    tbl TEXT NOT NULL,
+    k TEXT NOT NULL,
+    v BLOB NOT NULL,
+    PRIMARY KEY (tbl, k)
+) WITHOUT ROWID;
+
+selectValue:
+SELECT v FROM kv WHERE tbl = ? AND k = ?;
+
+upsert:
+INSERT OR REPLACE INTO kv(tbl, k, v) VALUES (?, ?, ?);
+
+deleteKey:
+DELETE FROM kv WHERE tbl = ? AND k = ?;
+
+-- Ключовете са [a-z0-9.|:-] (BlobKeys), така че LIKE префиксът няма специални символи.
+selectByPrefix:
+SELECT k, v FROM kv WHERE tbl = ? AND k LIKE ? || '%' ORDER BY k;

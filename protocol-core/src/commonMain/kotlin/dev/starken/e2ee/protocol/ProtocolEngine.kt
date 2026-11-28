@@ -210,14 +210,34 @@ public class ProtocolEngine(
         sessionId: String,
         outcome: SessionOutcome,
     ) {
-        for (entry in outcome.skipped) skippedKeys.putBounded(sessionId, entry.keyId, entry.number, entry.seed)
-        outcome.consumed?.let { skippedKeys.remove(it.scope, it.keyId, it.counter) }
-        val next = nextRecord(record, index, outcome.newState) ?: return
+        val puts = outcome.skipped.map { SkippedKeyPut(sessionId, it.keyId, it.number, it.seed) }
+        val removes = listOfNotNull(outcome.consumed?.let { SkippedKeyRef(it.scope, it.keyId, it.counter) })
+        val next = nextRecord(record, index, outcome.newState)
         try {
-            sessions.saveAtomic(peer, next)
+            applyState(peer, next, puts, removes)
         } finally {
-            next.close()
+            next?.close()
         }
+    }
+
+    /**
+     * Записва промените по сесията. С [TransactionalSessionStore] всичко е една транзакция; иначе се пише
+     * поетапно в безопасен ред: добавяне на пропуснати ключове -> изтриване на консумиран -> запис на сесията.
+     */
+    private suspend fun applyState(
+        peer: PeerAddress,
+        record: SessionRecord?,
+        puts: List<SkippedKeyPut>,
+        removes: List<SkippedKeyRef>,
+    ) {
+        val transactional = sessions as? TransactionalSessionStore
+        if (transactional != null) {
+            transactional.commit(peer, record, puts, removes)
+            return
+        }
+        for (p in puts) skippedKeys.putBounded(p.scopeId, p.keyId, p.counter, p.messageKey)
+        for (r in removes) skippedKeys.remove(r.scopeId, r.keyId, r.counter)
+        if (record != null) sessions.saveAtomic(peer, record)
     }
 
     private fun nextRecord(record: SessionRecord, index: Int, newState: SessionState?): SessionRecord? {
@@ -369,26 +389,32 @@ public class ProtocolEngine(
 
         // 4) X3DH + първоначално състояние на отговарящата страна
         val identity = identities.getLocalIdentity()
-        val secret = try {
-            x3dh.respond(identity, signedPreKey, oneTimePreKey, message.identityDhKey, message.ephemeralKey)
-        } catch (e: CryptoException.InvalidPublicKey) {
-            throw ProtocolError.InvalidPublicKey(e)
+        // prekey записите са независими копия: затваряме ги веднага щом X3DH е готов
+        val initial = try {
+            val secret = try {
+                x3dh.respond(identity, signedPreKey, oneTimePreKey, message.identityDhKey, message.ephemeralKey)
+            } catch (e: CryptoException.InvalidPublicKey) {
+                throw ProtocolError.InvalidPublicKey(e)
+            }
+            SessionState(
+                sessionId = newSessionId(),
+                remote = from,
+                remoteRegistrationId = message.registrationId,
+                localIdentityDhKey = identity.dh.publicKey,
+                remoteIdentityDhKey = message.identityDhKey,
+                baseKey = message.ephemeralKey,
+                rootKey = secret,
+                dhSelf = KeyPairBytes(signedPreKey.keyPair.privateKey.copy(), signedPreKey.keyPair.publicKey),
+                dhRemote = null,
+                sendChain = null,
+                recvChain = null,
+                previousSendChainLength = 0L,
+                pending = null,
+            )
+        } finally {
+            signedPreKey.close()
+            oneTimePreKey?.close()
         }
-        val initial = SessionState(
-            sessionId = newSessionId(),
-            remote = from,
-            remoteRegistrationId = message.registrationId,
-            localIdentityDhKey = identity.dh.publicKey,
-            remoteIdentityDhKey = message.identityDhKey,
-            baseKey = message.ephemeralKey,
-            rootKey = secret,
-            dhSelf = KeyPairBytes(signedPreKey.keyPair.privateKey.copy(), signedPreKey.keyPair.publicKey),
-            dhRemote = null,
-            sendChain = null,
-            recvChain = null,
-            previousSendChainLength = 0L,
-            pending = null,
-        )
 
         // 5) дешифриране на вътрешното съобщение; при грешка нищо не е променено и one-time prekey-ят остава
         val outcome = try {
@@ -398,10 +424,10 @@ public class ProtocolEngine(
         }
         try {
             val state = checkNotNull(outcome.newState)
-            for (entry in outcome.skipped) skippedKeys.putBounded(state.sessionId, entry.keyId, entry.number, entry.seed)
+            val puts = outcome.skipped.map { SkippedKeyPut(state.sessionId, it.keyId, it.number, it.seed) }
             val record = existing?.withNewCurrent(state.copy(), limits.maxArchivedSessions) ?: SessionRecord(state.copy())
             try {
-                sessions.saveAtomic(from, record)
+                applyState(from, record, puts, emptyList())
             } finally {
                 record.close()
             }

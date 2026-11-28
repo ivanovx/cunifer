@@ -46,6 +46,9 @@ public class RatchetChain(chainKey: SecretBytes, counter: Long = 0L) : AutoClose
 
     public fun copy(): RatchetChain = RatchetChain(key.copy(), counter)
 
+    /** Само за сериализация на състоянието (в модула). Не пази референцията извън [block]. */
+    internal fun <R> withKeyBytes(block: (ByteArray) -> R): R = key.withBytes(block)
+
     /** Изпращане: връща ключа за текущия номер и придвижва веригата. */
     public fun step(kdf: RatchetKdf): ChainMessage {
         check(counter < Long.MAX_VALUE) { "chain exhausted" }

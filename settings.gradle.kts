@@ -18,3 +18,4 @@ rootProject.name = "starken-e2ee"
 include(":crypto-core")
 include(":crypto-provider-jvm")
 include(":protocol-core")
+include(":storage-sqldelight")
