@@ -29,19 +29,16 @@ public class ValidatedPreKeyBundle(
 )
 
 /**
- * Валидация на получен bundle (spec §6.2). Нищо не се записва и никой one-time prekey не се консумира —
- * запис на идентичността ([IdentityKeyStore.recordIdentity]) прави извикващият след успешен handshake.
- *
- * Ред: структура/версия/suite/адрес/възраст -> валидност на DH ключовете -> домейн-свързан подпис ->
- * trust решение (по ПОТРЕБИТЕЛ: всички устройства на един потребител споделят идентичност). Подписът се проверява преди trust, за да не се питат стореве за непотвърдени данни;
- * сам по себе си подписът доказва само вътрешна консистентност — самоличността идва от trust решението.
+ * Проверка на bundle БЕЗ състояние и без trust: структура, версия, suite, адрес, възраст, валидност на DH ключовете и
+ * домейн-свързан подпис. Ползва се от клиента ([PreKeyBundleValidator]) и от сървъра (който няма trust стор и само
+ * отхвърля невалидни качвания). Подписът доказва само вътрешна консистентност; самоличността идва от trust решение
+ * на клиента (или от закачен идентичен ключ на сървъра).
  */
-public class PreKeyBundleValidator(
+public class PreKeyBundleVerifier(
     private val suite: CryptoSuite,
-    private val identities: IdentityKeyStore,
     private val policy: BundlePolicy = BundlePolicy(),
 ) {
-    public suspend fun validate(expectedPeer: PeerAddress, bundle: PreKeyBundle, nowMillis: Long): ValidatedPreKeyBundle {
+    public fun verify(expectedPeer: PeerAddress, bundle: PreKeyBundle, nowMillis: Long) {
         if (bundle.version != ProtocolVersion.V1) throw ProtocolError.UnsupportedVersion(bundle.version)
         if (bundle.suiteId != suite.suiteId) throw ProtocolError.HandshakeFailed()
         if (bundle.address != expectedPeer) throw ProtocolError.HandshakeFailed()
@@ -50,9 +47,9 @@ public class PreKeyBundleValidator(
         if (age < -policy.maxClockSkewMillis) throw ProtocolError.HandshakeFailed()
         if (age > policy.maxSignedPreKeyAgeMillis) throw ProtocolError.KeyExpiredOrRotated()
 
-        requireUsableDhKey(bundle.identityDhKey)
-        requireUsableDhKey(bundle.signedPreKey)
-        bundle.oneTimePreKey?.let { requireUsableDhKey(it) }
+        verifyDhPublicKey(bundle.identityDhKey)
+        verifyDhPublicKey(bundle.signedPreKey)
+        bundle.oneTimePreKey?.let { verifyDhPublicKey(it) }
 
         val valid = try {
             suite.verifier.verify(
@@ -65,16 +62,10 @@ public class PreKeyBundleValidator(
             throw ProtocolError.InvalidPublicKey(e)
         }
         if (!valid) throw ProtocolError.InvalidSignature()
-
-        val trust = identities.evaluateTrust(expectedPeer.userId, IdentityPublicKeys(bundle.identitySigningKey, bundle.identityDhKey))
-        if (trust == TrustDecision.UNTRUSTED_CHANGED_KEY && policy.identityChangePolicy == IdentityChangePolicy.REJECT) {
-            throw ProtocolError.UntrustedIdentity()
-        }
-        return ValidatedPreKeyBundle(bundle, trust)
     }
 
     /** Провайдър-агностична проверка: DH с еднократен ключ; нискоредов/нулев резултат => InvalidPublicKey. */
-    private fun requireUsableDhKey(key: PublicKeyBytes) {
+    public fun verifyDhPublicKey(key: PublicKeyBytes) {
         val probe = suite.keyAgreement.generateKeyPair()
         try {
             suite.keyAgreement.agree(probe.privateKey, key).wipe()
@@ -83,5 +74,30 @@ public class PreKeyBundleValidator(
         } finally {
             probe.close()
         }
+    }
+}
+
+/**
+ * Валидация на получен bundle от клиента (spec §6.2): [PreKeyBundleVerifier] + trust решение (по ПОТРЕБИТЕЛ: всички
+ * устройства на един потребител споделят идентичност). Нищо не се записва и никой one-time prekey не се консумира —
+ * запис на идентичността ([IdentityKeyStore.recordIdentity]) прави извикващият след успешен handshake.
+ *
+ * Подписът се проверява преди trust, за да не се питат стореве за непотвърдени данни.
+ */
+public class PreKeyBundleValidator(
+    suite: CryptoSuite,
+    private val identities: IdentityKeyStore,
+    private val policy: BundlePolicy = BundlePolicy(),
+) {
+    private val verifier = PreKeyBundleVerifier(suite, policy)
+
+    public suspend fun validate(expectedPeer: PeerAddress, bundle: PreKeyBundle, nowMillis: Long): ValidatedPreKeyBundle {
+        verifier.verify(expectedPeer, bundle, nowMillis)
+
+        val trust = identities.evaluateTrust(expectedPeer.userId, IdentityPublicKeys(bundle.identitySigningKey, bundle.identityDhKey))
+        if (trust == TrustDecision.UNTRUSTED_CHANGED_KEY && policy.identityChangePolicy == IdentityChangePolicy.REJECT) {
+            throw ProtocolError.UntrustedIdentity()
+        }
+        return ValidatedPreKeyBundle(bundle, trust)
     }
 }

@@ -11,10 +11,13 @@ import dev.starken.e2ee.protocol.IdentityKeyStore
 import dev.starken.e2ee.protocol.IdentityPublicKeys
 import dev.starken.e2ee.protocol.OneTimePreKeyRecord
 import dev.starken.e2ee.protocol.PeerAddress
+import dev.starken.e2ee.protocol.PreKeyFactory
+import dev.starken.e2ee.protocol.PreKeyKind
 import dev.starken.e2ee.protocol.PreKeyStore
 import dev.starken.e2ee.protocol.ProtocolError
 import dev.starken.e2ee.protocol.ProtocolLimits
 import dev.starken.e2ee.protocol.SessionRecord
+import dev.starken.e2ee.protocol.SignedPreKeyInfo
 import dev.starken.e2ee.protocol.SignedPreKeyRecord
 import dev.starken.e2ee.protocol.SkippedKeyCache
 import dev.starken.e2ee.protocol.SkippedKeyPut
@@ -287,6 +290,39 @@ public class PersistentPreKeyStore internal constructor(
         }
 
     override suspend fun oneTimePreKeyCount(): Int = blobs.transaction { tx -> tx.scan(Tables.ONE_TIME_PREKEYS, "").size }
+
+    override suspend fun allocateIds(kind: PreKeyKind, count: Int): Int {
+        require(count in 1..PreKeyFactory.MAX_BATCH) { "invalid count" }
+        return blobs.transaction { tx ->
+            val key = if (kind == PreKeyKind.SIGNED) "prekey-id-signed" else "prekey-id-onetime"
+            val first = tx.get(Tables.META, key)?.let { decoding { BinaryReader(it).u32() } } ?: 1L
+            if (first + count - 1 > Int.MAX_VALUE) throw ProtocolError.StorageError(IllegalStateException("prekey id space exhausted"))
+            val w = BinaryWriter(4)
+            w.u32(first + count)
+            tx.put(Tables.META, key, w.toByteArray())
+            first.toInt()
+        }
+    }
+
+    override suspend fun listSignedPreKeys(): List<SignedPreKeyInfo> =
+        blobs.transaction { tx ->
+            tx.scan(Tables.SIGNED_PREKEYS, "").map { entry ->
+                val record = decrypt(Tables.SIGNED_PREKEYS, entry.key, entry.value, StateCodec::decodeSignedPreKey)
+                try {
+                    SignedPreKeyInfo(record.id, record.timestampMillis)
+                } finally {
+                    record.close()
+                }
+            }.sortedBy { it.id }
+        }
+
+    override suspend fun deleteSignedPreKey(keyId: Int): Boolean =
+        blobs.transaction { tx ->
+            val key = keyId.toString()
+            val existed = tx.get(Tables.SIGNED_PREKEYS, key) != null
+            tx.delete(Tables.SIGNED_PREKEYS, key)
+            existed
+        }
 
     private fun <T> decrypt(table: String, key: String, sealed: ByteArray, decode: (ByteArray) -> T): T {
         val plaintext = protector.openFrom(table, key, sealed)

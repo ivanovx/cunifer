@@ -1,5 +1,7 @@
 # starken-e2ee
 
+Бързо ръководство за клиента: [docs/CLIENT_QUICKSTART.md](docs/CLIENT_QUICKSTART.md)
+
 Signal-style E2EE ядро (X3DH + Double Ratchet + sender keys) на Kotlin Multiplatform.
 Базирано на спецификациите `01-core-spec`, `02-inner-crypto`, `03-E2EE-protocol`.
 
@@ -32,6 +34,10 @@ gradle wrapper --gradle-version 9.9.2   # еднократно, генерира
 | `:crypto-provider-jvm` | JCA провайдър: X25519, Ed25519, HMAC-SHA256, AES-256-GCM / ChaCha20-Poly1305. |
 | `:protocol-core` | `ProtocolError`, `ProtocolLimits`, `RatchetKdf`, `RatchetChain`, `SkippedKeyCache`, `SessionLockManager`. |
 | `:storage-sqldelight` | `BlobStore` върху SQLite през SQLDelight (JVM; Android/native — добави таргет и драйвер). Една таблица, схемата се създава идемпотентно. |
+| `:backend-java` | Java-приятен API за backend: `BundleVerifier` (проверка на качени bundles + закачена идентичност), `BundleAssembler` (добавя one-time prekey), `PacketInspector`, `LinkingValidator`. Блокиращ, без корутини, без ключове на сървъра. |
+| `:crypto-conformance` | Общи known-answer тестове (RFC 4231/5869/7748/8032/8439 + независимо изчислени вектори), които минава ВСЕКИ провайдър. |
+| `:crypto-provider-wasm` | (само браузър) Kotlin/Wasm провайдър върху libsodium: X25519, Ed25519, HKDF, SHA-512, ChaCha20-Poly1305 (suiteId 2). |
+| `:storage-indexeddb` | (само браузър) `BlobBackend` върху IndexedDB + Web Lock (един писател между табовете) + `openBrowserBlobStore`. |
 | `build-logic` | Convention plugin `e2ee.kmp-library` (explicit API, JVM 17, JUnit Platform). |
 
 Native/FFI провайдър (`:crypto-native`) се добавя по-късно зад същите интерфейси.
@@ -66,8 +72,64 @@ Native/FFI провайдър (`:crypto-native`) се добавя по-късн
 2. **(готово)** Wire формат (`WirePacket`, `BinaryWriter`/`BinaryReader`), `AadBuilder`, `MessageCipher`.
 3. **(готово)** `IdentityKeyPair`, `IdentityKeyStore`, `PreKeyStore`, `PreKeyBundle` (подпис + валидация §6.1–6.2), safety numbers.
 3a. **(готово)** Device linking (provisioning), списък на устройства (`DeviceDirectory`, `DeviceListReconciler`) и fan-out (`FanOutPlanner`, `FanOutExecutor`).
+3b. **(готово)** Жизнен цикъл на prekeys: `PreKeyManager` (ротация на signed prekey, срок на задържане, попълване на one-time prekeys по брой от сървъра, монотонни ID-та), `ProtocolEngine.resetSession`, `ProtocolEngine.acceptIdentityChange`.
 4. **(готово)** X3DH (`PreKeyMessage`, инициатор и отговаряща страна), пълен Double Ratchet (`SessionState`, DH ratchet стъпка), `SessionStore`, `ProtocolEngine` — край до край, с разбъркани/загубени/подправени съобщения.
 5. **(готово)** Постоянен сторидж: версиониран двоичен формат (`StateCodec`), шифроване в покой (`AeadAtRestProtector`), `BlobStore` с транзакции, `PersistentState` (сесии + пропуснати ключове в ЕДНА транзакция, prekeys, идентичности, устройства), SQLDelight модул.
 6. Sender keys + epochs (групи); media/attachment ключове.
-7. Native провайдър (Rust/libsodium през C interop) и native таргети (linuxX64, macosArm64, iosArm64, androidTarget).
+7. **(частично)** Платформи: Kotlin/Wasm за браузърния клиент (`:crypto-provider-wasm`, `:storage-indexeddb`, wasm таргет на `:crypto-core`/`:protocol-core`) — виж раздела "Платформи". Клиентът е Kotlin, затова JS/TS фасада НЕ е нужна (ползва се директно Kotlin API). Общият тест на engine-а (`CrossPlatformEngineTest`) върви и на JVM, и на Wasm. Остава: пренасяне на останалите jvmTest тестове в общ код, Android и native таргети.
 8. Тест вектори, fuzzing на парсера, property-based тестове, външен криптографски одит преди продукционна употреба.
+
+## Платформи: JVM (backend) и Kotlin/Wasm (браузър)
+
+| Къде | Какво се ползва |
+|---|---|
+| Backend (Java/JVM) | `:backend-java` (Java-приятен API върху `:protocol-core` + `:crypto-provider-jvm`). Сървърът не държи ключове и не дешифрира: отхвърля невалидни bundles/пакети и сглобява bundles за изтегляне. Пълният engine на JVM (`:storage-sqldelight`) е само за ботове/сервизни акаунти — не е нужен за обикновен сървър. |
+| Клиент (Kotlin/Wasm) | `:crypto-core`, `:protocol-core` (wasmJs таргет), `:crypto-provider-wasm`, `:storage-indexeddb`; `ProtocolEngine` се ползва директно от Kotlin. |
+| WebRTC (Rust) | Не ползва тази библиотека: медията се шифрова от клиентите, а сървърът (SFU) само препраща кадри. Ключовете за медия ще се разпространяват през двустранните сесии (етап 'групи/медия'); Rust страната ще трябва най-много да чете публичния хедър на кадъра за маршрутизиране. |
+
+**Решения и причини**
+- **Един cipher suite между платформите: suiteId 2 (ChaCha20-Poly1305).** libsodium в WASM няма AES-GCM; JVM по подразбиране ползва suite 1 (AES). Клиент и backend трябва да са на един и същ suite (`JvmCryptoSuite.create(AeadKind.CHACHA20_POLY1305)` от JVM страна) — иначе пакетите се отхвърлят с ясна грешка, защото suiteId е вързан в AAD и подписите.
+- **Синхронни интерфейси, асинхронна инициализация.** libsodium.js е синхронен СЛЕД `await ready`, затова интерфейсите на примитивите остават синхронни; `SodiumCryptoSuite.create()` е `suspend` и се вика веднъж при старт. (WebCrypto не е избран: той е само асинхронен, а нашите интерфейси са синхронни.)
+- **Сторидж в браузъра:** IndexedDB е само асинхронен, затова `CachingBlobStore` държи състоянието в паметта и записва всяка транзакция като ЕДИН атомарен IndexedDB commit; при провал паметта не се променя. Тази логика се тества на JVM и Node с `FakeBlobBackend`.
+- **Един писател:** `IndexedDbBlobBackend.open` взема изключителен Web Lock; втори таб получава `StorageError`. Без това два таба биха разминали ratchet състоянието и биха преизползвали ключове.
+- **Кросплатформена проверка:** `CryptoConformance` се изпълнява от JVM и от Wasm провайдъра — ако минават и двата, платформите са бит по бит съвместими (Ed25519 е детерминиран; HKDF рамката е проверена срещу независим Python код).
+
+**Ограничения и неща за внимание**
+- Kotlin/Wasm е Beta (официалната страница за стабилност); API и tooling може да се променят.
+- В WASM паметта и JS буферите не може да се гарантира зануляване на тайните (ограничение на платформата, както JCA на JVM).
+- Тежката криптография върви в главната нишка; за продукция препоръчително целият engine да се хоства във Web Worker (API-то е `suspend`, така че преместването не променя контракта).
+- **Главен ключ за защита в покой в браузъра е отворен въпрос:** `AeadAtRestProtector` иска 32-байтов ключ от приложението. Варианти: ключ от парола (Argon2 през libsodium `crypto_pwhash`), WebAuthn PRF, ключ, доставен от сървъра след вход. Само пазене на суров ключ в IndexedDB защитава слабо (същият origin).
+- Режими на build: `-Pe2ee.wasm=false` изключва wasm таргетите и браузърните модули (напр. на CI без Node).
+- `:storage-indexeddb` НЕ е тестван в Node (няма IndexedDB/Web Locks) — изисква браузърен тест.
+
+### Java backend (`:backend-java`)
+```java
+BundleVerifier verifier = new BundleVerifier();               // разрешени suite 1 и 2
+VerifiedBundle v = verifier.verifyUpload(
+    bundleBytes, authUserId, authDeviceId, System.currentTimeMillis(),
+    pinnedIdentitySigningKey, pinnedIdentityDhKey);          // закачената идентичност на акаунта (по желание, може null)
+
+byte[] forFetcher = BundleAssembler.withOneTimePreKey(storedBundleBytes, otpId, otpPublicKey);
+PacketInfo info = PacketInspector.inspect(payloadBytes);      // само метаданни; хвърля ProtocolError при боклук
+LinkingValidator.checkLinkingRequest(requestBytes);
+```
+- `verifyUpload` проверява: версия, разрешен suite, адрес = автентикирания потребител/устройство, възраст на signed prekey, валидност на ключовете и подпис; с закачени ключове отхвърля чужда идентичност (`UntrustedIdentity`).
+- Всички методи хвърлят подтипове на `ProtocolError` (проверени изключения в Java). Класовете са thread-safe (без споделено състояние).
+- Препоръка за сървъра: на акаунт закачай идентичния ключ при първата регистрация и подавай закачените ключове при всяко следващо качване.
+
+## Статус и отворени решения
+
+**Реализирано (не е компилирано/пускано в средата, в която е писано — първото нещо е `./gradlew build`):** примитиви и две
+провайдър-реализации (JCA, libsodium/Wasm) с общи known-answer тестове; wire формати; подписани prekey bundles и валидация;
+X3DH + Double Ratchet; сесии с архив; постоянен шифрован сторидж (SQLite, IndexedDB); много устройства (свързване, списък,
+fan-out); жизнен цикъл на prekeys; Java API за backend; общи тестове на engine-а за JVM и Wasm.
+
+**Чака ТВОЕ решение (променя формати на диска/по wire-а — по-евтино е сега):**
+1. XEdDSA (един идентичен ключ, истинска съвместимост на safety number със Signal) срещу сегашните два ключа.
+2. Споделен идентичен ключ между устройствата (модел на Signal) срещу ключ на устройство, заверен от акаунтен ключ.
+3. Главен ключ за защита в покой в браузъра (парола+Argon2 / WebAuthn PRF / ключ от сървъра).
+
+**Остава като работа:** групови съобщения (sender keys, epochs) и ключове за медия; fuzzing на парсерите и property-based
+тестове; официални тест вектори (Wycheproof); външен криптографски одит (задължителен преди реални потребители);
+Android и native таргети; браузърен тест на IndexedDB; пренасяне на останалите jvmTest тестове в общ код;
+CI и публикуване; блокираща/`CompletableFuture` обвивка на engine-а за Java ботове (само ако потрябва).

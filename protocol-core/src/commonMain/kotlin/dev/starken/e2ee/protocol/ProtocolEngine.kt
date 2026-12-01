@@ -91,6 +91,39 @@ public class ProtocolEngine(
         }
     }
 
+    /**
+     * Изтрива всички сесии към [peer] (и пропуснатите им ключове). Следващото съобщение изисква нов [establishSession].
+     * Ползва се при повредено състояние, смяна на идентичност или ръчен ресет. Не пипа доверието към идентичността.
+     */
+    public suspend fun resetSession(peer: PeerAddress) {
+        locks.withSessionLock(lockKey(peer), limits.lockTimeoutMillis) {
+            val record = try {
+                sessions.load(peer)
+            } catch (e: ProtocolError.StorageError) {
+                null // повреден запис: пак го изтриваме
+            }
+            if (record != null) {
+                try {
+                    (listOf(record.current) + record.previous).forEach { skippedKeys.clearScope(it.sessionId) }
+                } finally {
+                    record.close()
+                }
+            }
+            sessions.remove(peer)
+        }
+    }
+
+    /**
+     * Потребителят потвърди НОВАТА идентичност на [userId] (след [ProtocolError.UntrustedIdentity] или предупреждение
+     * [TrustDecision.UNTRUSTED_CHANGED_KEY]): нулира сесиите към [devices] (старите са вързани към стария ключ) и чак
+     * тогава записва новата идентичност. При срив по средата следващият опит отново пита потребителя — безопасно.
+     */
+    public suspend fun acceptIdentityChange(userId: String, identity: IdentityPublicKeys, devices: List<PeerAddress>) {
+        require(devices.all { it.userId == userId }) { "all devices must belong to $userId" }
+        devices.forEach { resetSession(it) }
+        identities.recordIdentity(userId, identity)
+    }
+
     public suspend fun encrypt(peer: PeerAddress, plaintext: ByteArray, appContext: ByteArray = ByteArray(0)): ByteArray {
         val local = identities.getLocalAddress()
         return locks.withSessionLock(lockKey(peer), limits.lockTimeoutMillis) {

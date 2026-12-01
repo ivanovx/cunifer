@@ -7,5 +7,8 @@ kotlin {
         jvmMain.dependencies {
             api(project(":crypto-core"))
         }
+        jvmTest.dependencies {
+            implementation(project(":crypto-conformance"))
+        }
     }
 }

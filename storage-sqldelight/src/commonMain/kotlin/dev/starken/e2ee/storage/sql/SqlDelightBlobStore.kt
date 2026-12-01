@@ -11,7 +11,7 @@ import kotlinx.coroutines.sync.withLock
  * [BlobStore] върху SQLite през SQLDelight. Транзакциите се сериализират с [Mutex] и се изпълняват върху нишката на
  * извикващия (SQL драйверите са блокиращи) — вика се от IO диспечер. Изключение вътре в блока => rollback.
  */
-class SqlDelightBlobStore(private val database: BlobDatabase) : BlobStore {
+public class SqlDelightBlobStore(private val database: BlobDatabase) : BlobStore {
     private val mutex = Mutex()
 
     override suspend fun <T> transaction(block: (BlobTransaction) -> T): T =

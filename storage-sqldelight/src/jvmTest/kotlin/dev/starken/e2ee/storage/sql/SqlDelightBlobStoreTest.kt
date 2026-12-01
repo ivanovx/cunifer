@@ -61,4 +61,13 @@ class SqlDelightBlobStoreTest {
         assertFailsWith<IllegalArgumentException> { store.transaction { it.put("Bad", "k", byteArrayOf(1)) } }
         assertFailsWith<IllegalArgumentException> { store.transaction { it.scan("t", "%") } }
     }
+
+    @Test
+    fun aFileDatabaseKeepsItsDataAcrossReopening() = runTest {
+        val file = java.io.File.createTempFile("e2ee-test", ".db")
+        file.deleteOnExit()
+        SqliteBlobStores.file(file.absolutePath).transaction { it.put("t", "a", byteArrayOf(1, 2, 3)) }
+        val reopened = SqliteBlobStores.file(file.absolutePath)
+        assertContentEquals(byteArrayOf(1, 2, 3), reopened.transaction { it.get("t", "a") })
+    }
 }

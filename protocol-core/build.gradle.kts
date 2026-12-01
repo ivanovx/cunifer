@@ -1,5 +1,6 @@
 plugins {
     id("e2ee.kmp-library")
+    id("e2ee.wasm-target")
 }
 
 kotlin {
@@ -13,6 +14,17 @@ kotlin {
         }
         jvmTest.dependencies {
             implementation(project(":crypto-provider-jvm"))
+        }
+    }
+}
+
+// Общите тестове на engine-а се изпълняват и на Wasm (Node) с libsodium провайдъра.
+if (providers.gradleProperty("e2ee.wasm").orNull != "false") {
+    kotlin {
+        sourceSets {
+            wasmJsTest.dependencies {
+                implementation(project(":crypto-provider-wasm"))
+            }
         }
     }
 }

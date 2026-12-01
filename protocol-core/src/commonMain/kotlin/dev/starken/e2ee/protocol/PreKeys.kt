@@ -30,6 +30,10 @@ public class OneTimePreKeyRecord(
  * Хранилище за prekeys. Едноктратните ключове се консумират САМО след успешен handshake
  * (spec §6.2: при грешка не се консумира нищо).
  */
+public class SignedPreKeyInfo(public val id: Int, public val timestampMillis: Long)
+
+public enum class PreKeyKind { SIGNED, ONE_TIME }
+
 public interface PreKeyStore {
     /** Сторът пази СОБСТВЕНО копие; извикващият запазва собствеността върху [record]. */
     public suspend fun storeSignedPreKey(record: SignedPreKeyRecord)
@@ -46,6 +50,17 @@ public interface PreKeyStore {
     public suspend fun consumeOneTimePreKey(keyId: Int): Boolean
 
     public suspend fun oneTimePreKeyCount(): Int
+
+    /**
+     * Резервира [count] поредни ID-та, които НИКОГА не се използват повторно (монотонен брояч, постоянен при рестарт).
+     * Връща първото. Повторно ID би накарало инициатор, който е взел стария ключ, да се провали при handshake.
+     */
+    public suspend fun allocateIds(kind: PreKeyKind, count: Int): Int
+
+    /** Само метаданни — без тайни. */
+    public suspend fun listSignedPreKeys(): List<SignedPreKeyInfo>
+
+    public suspend fun deleteSignedPreKey(keyId: Int): Boolean
 }
 
 public class InMemoryPreKeyStore : PreKeyStore {
@@ -75,6 +90,27 @@ public class InMemoryPreKeyStore : PreKeyStore {
         }
 
     override suspend fun oneTimePreKeyCount(): Int = mutex.withLock { oneTime.size }
+
+    private val nextIds = HashMap<PreKeyKind, Int>()
+
+    override suspend fun allocateIds(kind: PreKeyKind, count: Int): Int =
+        mutex.withLock {
+            require(count in 1..PreKeyFactory.MAX_BATCH) { "invalid count" }
+            val first = nextIds[kind] ?: 1
+            check(first.toLong() + count - 1 <= Int.MAX_VALUE) { "prekey id space exhausted" }
+            nextIds[kind] = first + count
+            first
+        }
+
+    override suspend fun listSignedPreKeys(): List<SignedPreKeyInfo> =
+        mutex.withLock { signed.values.map { SignedPreKeyInfo(it.id, it.timestampMillis) }.sortedBy { it.id } }
+
+    override suspend fun deleteSignedPreKey(keyId: Int): Boolean =
+        mutex.withLock {
+            val record = signed.remove(keyId)
+            record?.close()
+            record != null
+        }
 
     private fun copyOf(r: SignedPreKeyRecord) =
         SignedPreKeyRecord(r.id, KeyPairBytes(r.keyPair.privateKey.copy(), r.keyPair.publicKey), r.timestampMillis, r.signature)

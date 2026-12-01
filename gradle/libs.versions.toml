@@ -4,6 +4,7 @@ coroutines = "1.11.0"
 junit = "6.1.3"
 # SQLDelight 2.3.2 (март 2026): съвместимостта с Kotlin 2.4.x не е проверена тук — вижте README
 sqldelight = "2.3.2"
+libsodium = "0.7.15"
 
 [libraries]
 kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
