@@ -4,9 +4,6 @@ plugins {
 }
 
 kotlin {
-    // Генерираният от SQLDelight код няма изрични модификатори за видимост.
-    explicitApiDisabled()
-
     sourceSets {
         commonMain.dependencies {
             api(project(":protocol-core"))

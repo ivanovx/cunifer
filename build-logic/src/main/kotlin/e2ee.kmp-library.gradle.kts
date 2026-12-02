@@ -8,7 +8,10 @@ val catalog = extensions.getByType<VersionCatalogsExtension>().named("libs")
 
 kotlin {
     // Публичният API е контракт на библиотеката: всичко публично е изрично.
-    explicitApi()
+    // Изключение: модули с генериран код (SQLDelight) — той няма изрични модификатори за видимост.
+    if (project.name !in setOf("storage-sqldelight")) {
+        explicitApi()
+    }
 
     // Native таргети (linuxX64, macosArm64, iosArm64, androidTarget ...) се добавят тук,
     // когато има съответен CryptoSuite провайдер за тях (виж README, Milestone 3).

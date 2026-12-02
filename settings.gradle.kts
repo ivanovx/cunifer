@@ -7,7 +7,9 @@ pluginManagement {
 }
 
 dependencyResolutionManagement {
-    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    // PREFER_PROJECT, а не FAIL_ON_PROJECT_REPOS: Kotlin/Wasm добавя в КОРЕНА свой репозиторий за изтегляне на Node.js
+    // (https://nodejs.org/dist). Модулите без собствени репозитории ползват тези от settings.
+    repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
     repositories {
         mavenCentral()
     }
