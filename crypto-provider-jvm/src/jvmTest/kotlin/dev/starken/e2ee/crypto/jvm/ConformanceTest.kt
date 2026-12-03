@@ -17,4 +17,10 @@ class ConformanceTest {
 
     @Test
     fun hmacSha256() = CryptoConformance.checkHmac(JcaHmacSha256())
+
+    @Test
+    fun mlKem768KnownAnswerAndInterop() {
+        CryptoConformance.checkMlKem768KeyGenKat(::JcaMlKem768, JcaHmacSha256())
+        CryptoConformance.checkMlKem768InteroperabilityKat(::JcaMlKem768, JcaHmacSha256())
+    }
 }

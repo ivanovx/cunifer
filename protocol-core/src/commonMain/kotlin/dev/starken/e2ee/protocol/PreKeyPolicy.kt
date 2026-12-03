@@ -9,6 +9,7 @@ package dev.starken.e2ee.protocol
  *   още счита ключа за валиден, би получил [ProtocolError.KeyExpiredOrRotated].
  * - one-time prekeys: когато сървърът е останал с по-малко от [oneTimePreKeyLowWatermark], се качват нови до
  *   [oneTimePreKeyTarget].
+ * - one-time ML-KEM prekeys: същите прагове се прилагат, когато [PreKeyManager.maintain] получи броя им от сървъра.
  */
 public class PreKeyPolicy(
     public val signedPreKeyRotationMillis: Long = 7L * 24 * 60 * 60 * 1000,

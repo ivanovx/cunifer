@@ -9,5 +9,8 @@ kotlin {
             api(project(":protocol-core"))
             implementation(libs.kotlinx.coroutines.core)
         }
+        wasmJsTest.dependencies {
+            implementation(libs.kotlinx.coroutines.test)
+        }
     }
 }

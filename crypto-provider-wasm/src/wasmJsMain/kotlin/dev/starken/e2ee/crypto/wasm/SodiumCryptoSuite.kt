@@ -18,6 +18,7 @@ public object SodiumCryptoSuite {
     /** Зарежда и инициализира libsodium. Вика се веднъж при старт, преди всякаква друга операция. */
     public suspend fun create(): CryptoSuite {
         default.ready.await()
+        val random = SodiumRandomSource()
         return CryptoSuite(
             suiteId = SUITE_ID,
             keyAgreement = SodiumKeyAgreement(),
@@ -26,7 +27,8 @@ public object SodiumCryptoSuite {
             kdf = HkdfSha256(SodiumHmacSha256()),
             sha512 = SodiumSha512(),
             aead = SodiumChaCha20Poly1305(),
-            random = SodiumRandomSource(),
+            random = random,
+            mlKem768 = NobleMlKem768(random),
         )
     }
 }

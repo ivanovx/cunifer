@@ -13,7 +13,9 @@ public class PreKeyBundleVerifier(
     private val policy: BundlePolicy = BundlePolicy(),
 ) {
     public fun verify(expectedPeer: PeerAddress, bundle: PreKeyBundle, nowMillis: Long) {
-        if (bundle.version != ProtocolVersion.V1) throw ProtocolError.UnsupportedVersion(bundle.version)
+        if (bundle.version !in ProtocolVersion.V1..ProtocolVersion.V2) {
+            throw ProtocolError.UnsupportedVersion(bundle.version)
+        }
         if (bundle.suiteId != suite.suiteId) throw ProtocolError.HandshakeFailed()
         if (bundle.address != expectedPeer) throw ProtocolError.HandshakeFailed()
 
@@ -24,18 +26,35 @@ public class PreKeyBundleVerifier(
         verifyDhPublicKey(bundle.identityDhKey)
         verifyDhPublicKey(bundle.signedPreKey)
         bundle.oneTimePreKey?.let { verifyDhPublicKey(it) }
+        if (bundle.version == ProtocolVersion.V2 && suite.mlKem768 == null) {
+            throw ProtocolError.PostQuantumUnavailable()
+        }
 
         val valid = try {
             suite.verifier.verify(
                 bundle.identitySigningKey,
                 bundle.signedPayload(),
                 bundle.signedPreKeySignature,
-                PreKeyBundle.signingDomain(bundle.version, bundle.suiteId),
+                PreKeyBundle.signingDomain(ProtocolVersion.V1, bundle.suiteId),
             )
         } catch (e: CryptoException.InvalidPublicKey) {
             throw ProtocolError.InvalidPublicKey(e)
         }
         if (!valid) throw ProtocolError.InvalidSignature()
+        if (bundle.version == ProtocolVersion.V2) {
+            val pqSignature = checkNotNull(bundle.oneTimeMlKemPreKeySignature)
+            val pqValid = try {
+                suite.verifier.verify(
+                    bundle.identitySigningKey,
+                    bundle.oneTimeMlKemSignedPayload(),
+                    pqSignature,
+                    PreKeyBundle.oneTimeMlKemSigningDomain(bundle.suiteId),
+                )
+            } catch (e: CryptoException.InvalidPublicKey) {
+                throw ProtocolError.InvalidPublicKey(e)
+            }
+            if (!pqValid) throw ProtocolError.InvalidSignature()
+        }
     }
 
     /** Провайдър-агностична проверка: DH с еднократен ключ; нискоредов резултат => InvalidPublicKey. */

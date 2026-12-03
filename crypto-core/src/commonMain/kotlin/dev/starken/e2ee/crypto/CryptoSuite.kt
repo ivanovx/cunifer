@@ -14,4 +14,5 @@ public class CryptoSuite(
     public val sha512: Sha512,
     public val aead: AeadCipher,
     public val random: SecureRandomSource,
+    public val mlKem768: MlKem768? = null,
 )

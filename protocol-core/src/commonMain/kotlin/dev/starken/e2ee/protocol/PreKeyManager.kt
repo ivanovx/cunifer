@@ -28,9 +28,20 @@ public class PreKeyManager(
         }
     }
 
-    /** @param serverOneTimePreKeyCount колко one-time prekeys сървърът още държи за това устройство (авторитетният брой). */
-    public suspend fun maintain(serverOneTimePreKeyCount: Int): PreKeyMaintenance {
+    /**
+     * Попълва класическите prekeys и, когато е подаден [serverOneTimeMlKemPreKeyCount], ML-KEM prekeys.
+     *
+     * @param serverOneTimePreKeyCount авторитетният брой класически one-time prekeys на сървъра
+     * @param serverOneTimeMlKemPreKeyCount авторитетният брой еднократни ML-KEM ключове; `null` изключва поддръжката им
+     */
+    public suspend fun maintain(
+        serverOneTimePreKeyCount: Int,
+        serverOneTimeMlKemPreKeyCount: Int? = null,
+    ): PreKeyMaintenance {
         require(serverOneTimePreKeyCount >= 0) { "server count must be non-negative" }
+        require(serverOneTimeMlKemPreKeyCount == null || serverOneTimeMlKemPreKeyCount >= 0) {
+            "ML-KEM server count must be non-negative"
+        }
         val now = nowMillis()
         val factory = PreKeyFactory(suite)
         val address = identities.getLocalAddress()
@@ -77,6 +88,24 @@ public class PreKeyManager(
                 records.forEach { it.close() }
             }
         }
-        return PreKeyMaintenance(bundleBytes, uploads, deleted)
+
+        val mlKemUploads = ArrayList<OneTimeMlKemPreKeyUpload>()
+        if (serverOneTimeMlKemPreKeyCount != null &&
+            serverOneTimeMlKemPreKeyCount < policy.oneTimePreKeyLowWatermark
+        ) {
+            val count = policy.oneTimePreKeyTarget - serverOneTimeMlKemPreKeyCount
+            val first = preKeys.allocateIds(PreKeyKind.ONE_TIME_ML_KEM, count)
+            val records = factory.generateOneTimeMlKemPreKeys(first, count)
+            try {
+                val signedUploads = records.map {
+                    factory.signOneTimeMlKemPreKey(identity, address, registrationId, it)
+                }
+                preKeys.storeOneTimeMlKemPreKeys(records)
+                mlKemUploads += signedUploads
+            } finally {
+                records.forEach { it.close() }
+            }
+        }
+        return PreKeyMaintenance(bundleBytes, uploads, deleted, mlKemUploads)
     }
 }

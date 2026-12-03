@@ -12,9 +12,12 @@ public sealed class InboundPacket {
         public fun decode(bytes: ByteArray, limits: ProtocolLimits = ProtocolLimits.DEFAULT): InboundPacket {
             if (bytes.size > limits.maxPacketBytes || bytes.size < 3) throw ProtocolError.MalformedPacket()
             val version = bytes[0].toInt() and 0xFF
-            if (version != ProtocolVersion.V1) throw ProtocolError.UnsupportedVersion(version)
+            if (version !in ProtocolVersion.V1..ProtocolVersion.V2) throw ProtocolError.UnsupportedVersion(version)
             return when (bytes[2].toInt() and 0xFF) {
-                PacketType.MESSAGE.code -> Message(WirePacket.decode(bytes, limits))
+                PacketType.MESSAGE.code -> {
+                    if (version != ProtocolVersion.V1) throw ProtocolError.UnsupportedVersion(version)
+                    Message(WirePacket.decode(bytes, limits))
+                }
                 PacketType.PREKEY_MESSAGE.code -> PreKey(PreKeyMessage.decode(bytes, limits))
                 else -> throw ProtocolError.MalformedPacket()
             }

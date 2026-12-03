@@ -10,6 +10,8 @@ public sealed class ProtocolError(message: String, cause: Throwable? = null) : E
     public class InvalidPublicKey(cause: Throwable? = null) : ProtocolError("Invalid public key", cause)
     public class SessionNotFound(cause: Throwable? = null) : ProtocolError("Session not found", cause)
     public class HandshakeFailed(cause: Throwable? = null) : ProtocolError("Handshake failed", cause)
+    public class PostQuantumUnavailable(cause: Throwable? = null) :
+        ProtocolError("Post-quantum handshake capability is unavailable", cause)
     public class MissingSenderKey(cause: Throwable? = null) : ProtocolError("Sender key not available", cause)
     public class KeyExpiredOrRotated(cause: Throwable? = null) : ProtocolError("Key expired or rotated", cause)
     public class UnsupportedVersion(public val version: Int, cause: Throwable? = null) :

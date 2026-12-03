@@ -18,4 +18,11 @@ class SodiumConformanceTest {
         SodiumCryptoSuite.create() // инициализира libsodium
         CryptoConformance.checkHmac(SodiumHmacSha256())
     }
+
+    @Test
+    fun mlKem768KnownAnswerAndInterop() = runTest {
+        SodiumCryptoSuite.create()
+        CryptoConformance.checkMlKem768KeyGenKat(::NobleMlKem768, SodiumHmacSha256())
+        CryptoConformance.checkMlKem768InteroperabilityKat(::NobleMlKem768, SodiumHmacSha256())
+    }
 }

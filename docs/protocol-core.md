@@ -54,12 +54,12 @@ classDiagram
 
 ## Session establishment and first message
 
-1. The initiating application obtains a signed `PreKeyBundle` from its own service. That service may attach an available one-time prekey.
+1. The initiating application obtains a signed `PreKeyBundle` from its own service. A V1 bundle uses classical X3DH; a V2 bundle includes a signed one-time ML-KEM-768 prekey and selects the hybrid handshake without silent downgrade.
 2. `PreKeyBundleValidator` checks version, suite, expected device address, signed-prekey age and clock skew, DH public keys, signature, and identity trust.
-3. `ProtocolEngine.establishSession` derives the X3DH shared secret, initializes the initiator's ratchet state, and persists the new session. Any existing session is archived up to `ProtocolLimits.maxArchivedSessions`.
+3. `ProtocolEngine.establishSession` derives the X3DH secret for V1 or mixes X3DH and ML-KEM secrets through the V2 transcript KDF, initializes the initiator's ratchet state, and persists the new session. Any existing session is archived up to `ProtocolLimits.maxArchivedSessions`.
 4. While `PendingPreKey` remains set, outbound encrypted payloads are wrapped in a signed `PreKeyMessage`. The ratchet state is saved before packet bytes are returned.
-5. The responder validates the prekey message signature and trust, loads its signed and optional one-time prekeys, derives the X3DH secret, and attempts to authenticate/decrypt the inner `WirePacket`.
-6. Only after successful AEAD authentication does the responder commit session state and skipped keys, consume the one-time prekey, and record a new trusted identity.
+5. The responder validates the prekey message signature and trust, loads its signed and optional one-time prekeys, derives the V1 or V2 secret, and attempts to authenticate/decrypt the inner `WirePacket`.
+6. Only after successful AEAD authentication does the responder commit session state and skipped keys, atomically consume the classical and/or ML-KEM one-time prekeys, and record a new trusted identity.
 7. Receiving a reply clears the initiator's pending-prekey metadata; later packets use the ordinary `WirePacket` form.
 
 <!-- mermaid-checked: every participant uses `participant Id as "Label"`, no \n in aliases/messages/notes, every alt/opt/loop closed by end, no `:` inside any alias -->
@@ -164,11 +164,13 @@ sequenceDiagram
 
 `WirePacket` version 1 has a 43-byte authenticated header: version (1 byte), suite ID (1), packet type (1), ratchet public key (32), previous-chain counter (4), and message counter (4). The encoded packet then contains a 4-byte ciphertext length followed by ciphertext and AEAD tag. The nonce is not transmitted; message-key expansion derives it.
 
-`PreKeyMessage` uses packet type 2 and contains a length-prefixed inner `WirePacket`. `WirePacket` itself carries message type 1 only. Decoders reject unsupported versions, malformed lengths, unexpected trailing bytes, unknown packet types, and packets above `ProtocolLimits.maxPacketBytes` (1 MiB by default). These formats are custom and are not Signal wire formats.
+`PreKeyMessage` uses packet type 2 and contains a length-prefixed inner V1 `WirePacket`. Its V2 outer format carries the selected one-time ML-KEM prekey ID and 1,088-byte encapsulation ciphertext; the initiator's signature covers both. The V2 transcript KDF mixes the 32-byte X3DH result and 32-byte ML-KEM shared secret and binds the sender/recipient addresses and registration IDs, identity and DH keys, signed-prekey data, KEM key ID/public key/ciphertext, and suite under the V2 `pqxdh/shared-secret` domain. V1 bundles and packets retain their original encoding; the ordinary Double Ratchet packet remains V1 in this release. These custom formats are not Signal wire formats.
+
+The V2 bundle retains the existing signed-prekey signature and adds a separate identity signature over the one-time ML-KEM key and its ID, bound to the device address, registration ID, and identity keys. A V2 bundle without a valid signed KEM prekey is rejected. ML-KEM decapsulation has implicit rejection, so ciphertext alteration is detected when the inner packet fails AEAD authentication; the one-time private key is not consumed before that authentication succeeds. The engine serializes use of a KEM key ID, and the built-in persistent store consumes the classical and ML-KEM keys in one transaction. Persistent session records are written as storage V2 and older V1 session records remain readable.
 
 ## Prekey maintenance
 
-`PreKeyManager.maintain(serverOneTimePreKeyCount)` rotates the signed prekey when due, removes retained signed prekeys past the retention period, and replenishes one-time prekeys when the server's reported count is below the low watermark. Generated private material is stored locally before upload data is returned to the caller.
+`PreKeyManager.maintain(serverOneTimePreKeyCount, serverOneTimeMlKemPreKeyCount)` rotates the signed prekey when due, removes retained signed prekeys past the retention period, and replenishes classical one-time prekeys. If the optional ML-KEM server count is supplied, it also replenishes signed one-time ML-KEM-768 prekeys. Generated private material is stored locally before upload material is returned to the caller; omitting the ML-KEM count leaves existing V1-only maintenance unchanged.
 
 | Default policy | Value |
 |---|---:|
@@ -176,9 +178,10 @@ sequenceDiagram
 | Signed-prekey retention | 30 days |
 | One-time-prekey low watermark | 20 |
 | One-time-prekey target server count | 100 |
+| One-time ML-KEM prekeys | Same watermarks when ML-KEM count is supplied |
 | Maximum generated batch | 1,000 |
 
-The application is responsible for uploading the returned bundle and one-time public keys and for supplying the current server-side one-time-prekey count on subsequent calls. `currentSignedPreKeyBundle()` supports initial publication or re-publication.
+The application is responsible for uploading the returned bundle and one-time public keys and for supplying the current server-side counts on subsequent calls. The service can use `BundleAssembler.withOneTimeMlKemPreKey` to attach an available signed KEM prekey to a V1 signed-prekey bundle, then optionally attach a classical one-time prekey. `currentSignedPreKeyBundle()` supports initial publication or re-publication.
 
 ## Device, trust, and fan-out features
 

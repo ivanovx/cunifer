@@ -34,21 +34,27 @@ val fanOutPlanner = FanOutPlanner(identities, state.devices, state.sessions)
 
 Use suite 2 (`AeadKind.CHACHA20_POLY1305`) when communicating with the default Wasm provider. `JvmCryptoSuite.create()` without an argument selects suite 1 (AES-256-GCM). See [Cryptography](cryptography.md#suite-selection-and-interoperability).
 
-For browser applications, initialize `SodiumCryptoSuite.create()` once, then use `openBrowserBlobStore(name)` and the same protocol composition. Keep the returned browser store open for the lifetime of the client; close its underlying `IndexedDbBlobBackend` when the application shuts down if managing the backend directly. The default browser factory requires a Web Lock and fails rather than sharing a writer across tabs.
+For browser applications, initialize `SodiumCryptoSuite.create()` once, then use `openBrowserBlobStore(name)` and the same protocol composition. Keep the returned `BrowserBlobStore` open for the lifetime of the client and call its suspending `close()` during logout or shutdown; this waits for active transactions and releases the Web Lock. The default browser factory requires a Web Lock and fails rather than sharing a writer across tabs.
 
 ## Publish and maintain prekeys
 
-On initial setup and periodically, query the server for the authoritative remaining one-time-prekey count and call `PreKeyManager.maintain(count)`. The method stores newly generated private keys locally before returning public upload material.
+On initial setup and periodically, query the server for the authoritative remaining classical one-time-prekey count and call `PreKeyManager.maintain(count)`. To publish post-quantum prekeys, also pass the server's one-time ML-KEM count. The method stores newly generated private keys locally before returning public upload material.
 
 ```kotlin
-val maintenance = preKeyManager.maintain(api.remainingOneTimePreKeyCount())
+val maintenance = preKeyManager.maintain(
+    api.remainingOneTimePreKeyCount(),
+    api.remainingOneTimeMlKemPreKeyCount(),
+)
 maintenance.signedPreKeyBundle?.let(api::uploadSignedPreKeyBundle)
 if (maintenance.newOneTimePreKeys.isNotEmpty()) {
     api.uploadOneTimePreKeys(maintenance.newOneTimePreKeys)
 }
+if (maintenance.newOneTimeMlKemPreKeys.isNotEmpty()) {
+    api.uploadOneTimeMlKemPreKeys(maintenance.newOneTimeMlKemPreKeys)
+}
 ```
 
-If a signed prekey was not rotated but the server needs the current bundle re-published, use `currentSignedPreKeyBundle()`. The application must make uploads idempotent and refresh the server count before retrying; the library does not make network calls.
+The host validates each uploaded KEM prekey, then assembles a V2 fetch bundle with `BundleAssembler.withOneTimeMlKemPreKey`; it may add a classical one-time prekey afterward. A fetched V2 bundle chooses the hybrid handshake and does not fall back silently to V1. If a signed prekey was not rotated but the server needs the current bundle re-published, use `currentSignedPreKeyBundle()`. The application must make uploads idempotent and refresh both server counts before retrying; the library does not make network calls.
 
 ## Establish sessions and send to devices
 

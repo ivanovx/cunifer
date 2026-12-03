@@ -1,6 +1,7 @@
 package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.PublicKeyBytes
+import dev.starken.e2ee.crypto.MlKem768KeyPair
 import dev.starken.e2ee.protocol.storage.AeadAtRestProtector
 import dev.starken.e2ee.protocol.storage.CachingBlobStore
 import dev.starken.e2ee.protocol.storage.FakeBlobBackend
@@ -8,6 +9,7 @@ import dev.starken.e2ee.protocol.storage.PersistentState
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertFailsWith
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
@@ -156,6 +158,74 @@ class PreKeyManagerTest {
         assertEquals(11, second.allocateIds(PreKeyKind.ONE_TIME, 5))
         assertEquals(2, second.allocateIds(PreKeyKind.SIGNED, 1))
         assertEquals(16, second.allocateIds(PreKeyKind.ONE_TIME, 1))
+    }
+
+    @Test
+    fun managerCreatesSignedOneTimeMlKemUploadsAndVersionTwoBundles() = runTest {
+        val suite = testCryptoSuite()
+        val address = PeerAddress("bob", 2)
+        val identity = IdentityKeyPair.generate(suite)
+        val identities = InMemoryIdentityKeyStore(address, identity, 22)
+        val store = InMemoryPreKeyStore()
+        val manager = PreKeyManager(
+            suite, identities, store,
+            PreKeyPolicy(oneTimePreKeyLowWatermark = 1, oneTimePreKeyTarget = 2),
+        ) { clock }
+
+        val maintenance = manager.maintain(
+            serverOneTimePreKeyCount = 2,
+            serverOneTimeMlKemPreKeyCount = 0,
+        )
+        assertEquals(2, maintenance.newOneTimeMlKemPreKeys.size)
+        assertEquals(listOf(1, 2), maintenance.newOneTimeMlKemPreKeys.map { it.id })
+        assertEquals(2, store.oneTimeMlKemPreKeyCount())
+
+        val signed = assertNotNull(store.loadSignedPreKey(1))
+        try {
+            val bundle = PreKeyFactory(suite).buildBundle(
+                address, 22, identity, signed,
+                oneTimeMlKemPreKey = maintenance.newOneTimeMlKemPreKeys.first(),
+            )
+            assertEquals(2, bundle.version)
+            PreKeyBundleVerifier(suite).verify(address, bundle, clock)
+        } finally {
+            signed.close()
+        }
+    }
+
+    @Test
+    fun oneTimeMlKemKeysAreEncryptedPersistedAndConsumedOnce() = runTest {
+        val suite = testCryptoSuite()
+        val backend = FakeBlobBackend()
+        val protector = AeadAtRestProtector(suite, AeadAtRestProtector.generateMasterKey(suite))
+        val generated = PreKeyFactory(suite).generateOneTimeMlKemPreKeys(4, 1).single()
+        val generatedClassical = PreKeyFactory(suite).generateOneTimePreKeys(9, 1).single()
+        try {
+            val initial = PersistentState(CachingBlobStore.open(backend), protector) { clock }.preKeys
+            initial.storeOneTimeMlKemPreKeys(listOf(generated))
+            initial.storeOneTimePreKeys(listOf(generatedClassical))
+        } finally {
+            generated.close()
+            generatedClassical.close()
+        }
+
+        val restarted = PersistentState(CachingBlobStore.open(backend), protector) { clock }.preKeys
+        assertEquals(1, restarted.oneTimeMlKemPreKeyCount())
+        assertEquals(1, restarted.oneTimePreKeyCount())
+        val loaded = assertNotNull(restarted.loadOneTimeMlKemPreKey(4))
+        try {
+            assertEquals(4, loaded.id)
+            assertEquals(MlKem768KeyPair.PRIVATE_KEY_SIZE, loaded.keyPair.privateKey.size)
+        } finally {
+            loaded.close()
+        }
+        assertFalse(restarted.consumeOneTimePreKeys(9, 99))
+        assertEquals(1, restarted.oneTimePreKeyCount())
+        assertEquals(1, restarted.oneTimeMlKemPreKeyCount())
+        assertTrue(restarted.consumeOneTimePreKeys(9, 4))
+        assertFalse(restarted.consumeOneTimePreKeys(9, 4))
+        assertEquals(0, restarted.oneTimePreKeyCount())
+        assertEquals(0, restarted.oneTimeMlKemPreKeyCount())
     }
 
     @Test

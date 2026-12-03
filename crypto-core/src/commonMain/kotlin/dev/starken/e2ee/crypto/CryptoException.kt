@@ -7,6 +7,16 @@ public sealed class CryptoException(message: String, cause: Throwable? = null) :
         cause: Throwable? = null,
     ) : CryptoException(message, cause)
 
+    public class InvalidPrivateKey(
+        message: String = "Invalid private key",
+        cause: Throwable? = null,
+    ) : CryptoException(message, cause)
+
+    public class InvalidCiphertext(
+        message: String = "Invalid ciphertext",
+        cause: Throwable? = null,
+    ) : CryptoException(message, cause)
+
     public class AeadAuthenticationFailed(
         message: String = "AEAD authentication failed",
         cause: Throwable? = null,

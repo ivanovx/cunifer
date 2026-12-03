@@ -1,5 +1,6 @@
 plugins {
     id("e2ee.kmp-library")
+    id("e2ee.maven-publish")
 }
 
 kotlin {

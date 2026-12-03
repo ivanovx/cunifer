@@ -1,12 +1,16 @@
 package dev.starken.e2ee.protocol.storage
 
 import dev.starken.e2ee.crypto.KeyPairBytes
+import dev.starken.e2ee.crypto.MlKem768Encapsulation
+import dev.starken.e2ee.crypto.MlKem768KeyPair
+import dev.starken.e2ee.crypto.MlKem768PublicKey
 import dev.starken.e2ee.crypto.PublicKeyBytes
 import dev.starken.e2ee.crypto.SecretBytes
 import dev.starken.e2ee.protocol.DeviceInfo
 import dev.starken.e2ee.protocol.IdentityKeyPair
 import dev.starken.e2ee.protocol.IdentityPublicKeys
 import dev.starken.e2ee.protocol.OneTimePreKeyRecord
+import dev.starken.e2ee.protocol.OneTimeMlKemPreKeyRecord
 import dev.starken.e2ee.protocol.PeerAddress
 import dev.starken.e2ee.protocol.PendingPreKey
 import dev.starken.e2ee.protocol.ProtocolError
@@ -14,6 +18,7 @@ import dev.starken.e2ee.protocol.RatchetChain
 import dev.starken.e2ee.protocol.SessionRecord
 import dev.starken.e2ee.protocol.SessionState
 import dev.starken.e2ee.protocol.SignedPreKeyRecord
+import dev.starken.e2ee.protocol.peerAddress
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -39,7 +44,10 @@ class StateCodecTest {
         sendChain = if (full) RatchetChain(secret(8), 3) else null,
         recvChain = if (full) RatchetChain(secret(9), 5) else null,
         previousSendChainLength = 11,
-        pending = if (full) PendingPreKey(key(10), 4, 12, bytes(13, 64), 77) else null,
+        pending = if (full) PendingPreKey(
+            key(10), 4, 12, bytes(13, 64), 77, 14,
+            bytes(15, MlKem768Encapsulation.CIPHERTEXT_SIZE),
+        ) else null,
     )
 
     private fun record() = SessionRecord(state("aa11", full = true), listOf(state("bb22", full = false), state("cc33", full = true)))
@@ -57,6 +65,11 @@ class StateCodecTest {
         assertEquals(5L, current.recvChain?.counter)
         assertEquals(11L, current.previousSendChainLength)
         assertEquals(12, current.pending?.oneTimePreKeyId)
+        assertEquals(14, current.pending?.oneTimeMlKemPreKeyId)
+        assertContentEquals(
+            bytes(15, MlKem768Encapsulation.CIPHERTEXT_SIZE),
+            checkNotNull(current.pending?.oneTimeMlKemCiphertext),
+        )
         assertEquals(key(7), current.dhRemote)
         assertTrue(current.rootKey.constantTimeEquals(secret(4)))
         assertNull(decoded.previous[0].baseKey)
@@ -76,7 +89,40 @@ class StateCodecTest {
     fun trailingBytesAndUnknownVersionAreRejected() {
         val encoded = StateCodec.encodeSessionRecord(record())
         assertFailsWith<ProtocolError.StorageError> { StateCodec.decodeSessionRecord(encoded + byteArrayOf(0)) }
-        assertFailsWith<ProtocolError.StorageError> { StateCodec.decodeSessionRecord(encoded.copyOf().also { it[0] = 2 }) }
+        assertFailsWith<ProtocolError.StorageError> { StateCodec.decodeSessionRecord(encoded.copyOf().also { it[0] = 3 }) }
+    }
+
+    @Test
+    fun versionOneSessionWithPendingPreKeyRemainsReadable() {
+        val w = dev.starken.e2ee.protocol.BinaryWriter()
+        w.u8(1)
+        w.lengthPrefixed("legacy".encodeToByteArray())
+        w.peerAddress(PeerAddress("bob", 2))
+        w.u32(22)
+        w.bytes(bytes(1))
+        w.bytes(bytes(2))
+        w.u8(1)
+        w.bytes(bytes(3))
+        w.bytes(bytes(4))
+        w.bytes(bytes(5))
+        w.bytes(bytes(6))
+        w.u8(0)
+        w.u8(0)
+        w.u8(0)
+        w.u64(11)
+        w.u8(1)
+        w.bytes(bytes(10))
+        w.u32(4)
+        w.u8(1)
+        w.u32(12)
+        w.bytes(bytes(13, 64))
+        w.u32(77)
+        w.u16(0)
+
+        val decoded = StateCodec.decodeSessionRecord(w.toByteArray())
+        assertEquals("legacy", decoded.current.sessionId)
+        assertEquals(12, decoded.current.pending?.oneTimePreKeyId)
+        assertNull(decoded.current.pending?.oneTimeMlKemPreKeyId)
     }
 
     @Test
@@ -115,6 +161,22 @@ class StateCodecTest {
 
         val devices = listOf(DeviceInfo(2, 22), DeviceInfo(3, 33))
         assertEquals(devices, StateCodec.decodeDevices(StateCodec.encodeDevices(devices)))
+    }
+
+    @Test
+    fun oneTimeMlKemPreKeyRoundTripsWithTheFullPrivateKey() {
+        val record = OneTimeMlKemPreKeyRecord(
+            19,
+            MlKem768KeyPair(
+                MlKem768PublicKey(bytes(2, MlKem768PublicKey.PUBLIC_KEY_SIZE)),
+                SecretBytes.adopt(bytes(1, MlKem768KeyPair.PRIVATE_KEY_SIZE)),
+            ),
+        )
+        val encoded = StateCodec.encodeOneTimeMlKemPreKey(record)
+        val decoded = StateCodec.decodeOneTimeMlKemPreKey(encoded)
+        assertContentEquals(encoded, StateCodec.encodeOneTimeMlKemPreKey(decoded))
+        assertEquals(record.id, decoded.id)
+        assertTrue(record.keyPair.privateKey.constantTimeEquals(decoded.keyPair.privateKey))
     }
 
     @Test

@@ -1,6 +1,7 @@
 package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.KeyPairBytes
+import dev.starken.e2ee.crypto.MlKem768KeyPair
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
@@ -8,6 +9,7 @@ public class InMemoryPreKeyStore : PreKeyStore {
     private val mutex = Mutex()
     private val signed = HashMap<Int, SignedPreKeyRecord>()
     private val oneTime = HashMap<Int, OneTimePreKeyRecord>()
+    private val oneTimeMlKem = HashMap<Int, OneTimeMlKemPreKeyRecord>()
     private val nextIds = HashMap<PreKeyKind, Int>()
 
     override suspend fun storeSignedPreKey(record: SignedPreKeyRecord) {
@@ -32,6 +34,31 @@ public class InMemoryPreKeyStore : PreKeyStore {
         }
 
     override suspend fun oneTimePreKeyCount(): Int = mutex.withLock { oneTime.size }
+
+    override suspend fun storeOneTimeMlKemPreKeys(records: List<OneTimeMlKemPreKeyRecord>) {
+        mutex.withLock { records.forEach { oneTimeMlKem.put(it.id, copyOf(it))?.close() } }
+    }
+
+    override suspend fun loadOneTimeMlKemPreKey(keyId: Int): OneTimeMlKemPreKeyRecord? =
+        mutex.withLock { oneTimeMlKem[keyId]?.let { copyOf(it) } }
+
+    override suspend fun consumeOneTimeMlKemPreKey(keyId: Int): Boolean =
+        mutex.withLock {
+            val record = oneTimeMlKem.remove(keyId)
+            record?.close()
+            record != null
+        }
+
+    override suspend fun oneTimeMlKemPreKeyCount(): Int = mutex.withLock { oneTimeMlKem.size }
+
+    override suspend fun consumeOneTimePreKeys(classicalKeyId: Int?, mlKemKeyId: Int?): Boolean =
+        mutex.withLock {
+            if (classicalKeyId != null && classicalKeyId !in oneTime) return@withLock false
+            if (mlKemKeyId != null && mlKemKeyId !in oneTimeMlKem) return@withLock false
+            classicalKeyId?.let { oneTime.remove(it)?.close() }
+            mlKemKeyId?.let { oneTimeMlKem.remove(it)?.close() }
+            true
+        }
 
     override suspend fun allocateIds(kind: PreKeyKind, count: Int): Int =
         mutex.withLock {
@@ -62,4 +89,10 @@ public class InMemoryPreKeyStore : PreKeyStore {
 
     private fun copyOf(record: OneTimePreKeyRecord) =
         OneTimePreKeyRecord(record.id, KeyPairBytes(record.keyPair.privateKey.copy(), record.keyPair.publicKey))
+
+    private fun copyOf(record: OneTimeMlKemPreKeyRecord) =
+        OneTimeMlKemPreKeyRecord(
+            record.id,
+            MlKem768KeyPair(record.keyPair.publicKey, record.keyPair.privateKey.copy()),
+        )
 }

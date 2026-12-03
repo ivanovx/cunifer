@@ -21,6 +21,30 @@ public interface PreKeyStore {
 
     public suspend fun oneTimePreKeyCount(): Int
 
+    public suspend fun storeOneTimeMlKemPreKeys(records: List<OneTimeMlKemPreKeyRecord>) {
+        throw ProtocolError.PostQuantumUnavailable()
+    }
+
+    /** Връща независимо копие; извикващият го затваря след употреба. */
+    public suspend fun loadOneTimeMlKemPreKey(keyId: Int): OneTimeMlKemPreKeyRecord? {
+        throw ProtocolError.PostQuantumUnavailable()
+    }
+
+    /** Атомарно консумира и занулява еднократния ML-KEM private key. */
+    public suspend fun consumeOneTimeMlKemPreKey(keyId: Int): Boolean {
+        throw ProtocolError.PostQuantumUnavailable()
+    }
+
+    public suspend fun oneTimeMlKemPreKeyCount(): Int {
+        throw ProtocolError.PostQuantumUnavailable()
+    }
+
+    /** Consumes handshake keys atomically. Stores supporting V2 must override this for ML-KEM keys. */
+    public suspend fun consumeOneTimePreKeys(classicalKeyId: Int?, mlKemKeyId: Int?): Boolean {
+        if (mlKemKeyId != null) throw ProtocolError.PostQuantumUnavailable()
+        return classicalKeyId == null || consumeOneTimePreKey(classicalKeyId)
+    }
+
     /**
      * Резервира [count] поредни ID-та, които НИКОГА не се използват повторно (монотонен брояч, постоянен при рестарт).
      * Връща първото. Повторно ID би накарало инициатор, който е взел стария ключ, да се провали при handshake.

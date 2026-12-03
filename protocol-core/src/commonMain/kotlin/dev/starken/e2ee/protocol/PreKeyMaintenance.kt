@@ -10,11 +10,14 @@ public class PreKeyMaintenance(
     signedPreKeyBundle: ByteArray?,
     public val newOneTimePreKeys: List<OneTimePreKeyUpload>,
     public val deletedSignedPreKeyIds: List<Int>,
+    /** Подписани ML-KEM-768 публични ключове; частните им копия вече са съхранени локално. */
+    public val newOneTimeMlKemPreKeys: List<OneTimeMlKemPreKeyUpload> = emptyList(),
 ) {
     private val bundleBytes: ByteArray? = signedPreKeyBundle?.copyOf()
 
     public val signedPreKeyBundle: ByteArray? get() = bundleBytes?.copyOf()
 
     public val isEmpty: Boolean
-        get() = bundleBytes == null && newOneTimePreKeys.isEmpty() && deletedSignedPreKeyIds.isEmpty()
+        get() = bundleBytes == null && newOneTimePreKeys.isEmpty() &&
+            deletedSignedPreKeyIds.isEmpty() && newOneTimeMlKemPreKeys.isEmpty()
 }

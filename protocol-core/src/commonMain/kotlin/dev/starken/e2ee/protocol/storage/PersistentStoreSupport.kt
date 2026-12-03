@@ -8,6 +8,7 @@ internal object Tables {
     const val SKIPPED = "skipped"
     const val SIGNED_PREKEYS = "signed_prekeys"
     const val ONE_TIME_PREKEYS = "onetime_prekeys"
+    const val ONE_TIME_ML_KEM_PREKEYS = "onetime_mlkem_prekeys"
     const val IDENTITY = "identity"
     const val REMOTE_IDENTITIES = "remote_identities"
     const val DEVICES = "devices"

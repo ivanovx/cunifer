@@ -10,6 +10,7 @@ public class VerifiedBundle internal constructor(
     public val signedPreKeyId: Int,
     public val signedPreKeyTimestampMillis: Long,
     public val oneTimePreKeyId: Int?,
+    public val oneTimeMlKemPreKeyId: Int?,
 ) {
     public val identitySigningKey: ByteArray get() = signingKey.copyOf()
 

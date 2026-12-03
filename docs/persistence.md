@@ -153,9 +153,9 @@ The skipped-key cache is bounded by `maxCachedSkippedKeys` and `skippedKeyTtlMil
 
 ### IndexedDB
 
-`IndexedDbBlobBackend` is a Wasm-only `BlobBackend`. It stores opaque byte arrays in a single IndexedDB object store and applies each batch through one read-write transaction. `openBrowserBlobStore(name)` combines the backend with `CachingBlobStore`.
+`IndexedDbBlobBackend` is a Wasm-only `BlobBackend`. It stores opaque byte arrays in a single IndexedDB object store and applies each batch through one read-write transaction. `openBrowserBlobStore(name)` returns a `BrowserBlobStore` that combines the backend with `CachingBlobStore`.
 
-Exclusive Web Locks are required by default. Opening a store fails if another tab owns the lock or if the Web Locks API is unavailable. `requireExclusiveLock = false` is intended only for controlled tests or environments where a second writer is impossible. The current repository does not contain browser runtime tests for this adapter; a successful Wasm build is not a browser integration test.
+Exclusive Web Locks are required by default. Opening a store fails if another tab owns the lock or if the Web Locks API is unavailable. `requireExclusiveLock = false` is intended only for controlled tests or environments where a second writer is impossible. `BrowserBlobStore.close()` is suspending: it waits for active transactions, closes the database connection, then releases the lock. Browser runtime tests cover persistence across reopen, transaction rollback, competing writers, and lock release.
 
 ## Data classification and limitations
 

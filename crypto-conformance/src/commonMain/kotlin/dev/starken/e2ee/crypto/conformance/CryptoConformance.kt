@@ -7,6 +7,10 @@ import dev.starken.e2ee.crypto.DomainContext
 import dev.starken.e2ee.crypto.HmacSha256
 import dev.starken.e2ee.crypto.KeyDerivationFunction
 import dev.starken.e2ee.crypto.KeyAgreement
+import dev.starken.e2ee.crypto.MlKem768
+import dev.starken.e2ee.crypto.MlKem768Encapsulation
+import dev.starken.e2ee.crypto.MlKem768KeyPair
+import dev.starken.e2ee.crypto.MlKem768PublicKey
 import dev.starken.e2ee.crypto.PublicKeyBytes
 import dev.starken.e2ee.crypto.SecretBytes
 import dev.starken.e2ee.crypto.SecureRandomSource
@@ -77,6 +81,107 @@ public object CryptoConformance {
         val b = agreement.generateKeyPair()
         assertTrue(agreement.agree(a.privateKey, b.publicKey).constantTimeEquals(agreement.agree(b.privateKey, a.publicKey)))
         assertFailsWith<CryptoException.InvalidPublicKey> { agreement.agree(a.privateKey, PublicKeyBytes(ByteArray(32))) }
+    }
+
+    public fun checkMlKem768(kem: MlKem768) {
+        val recipient = kem.generateKeyPair()
+        try {
+            assertEquals(MlKem768PublicKey.PUBLIC_KEY_SIZE, recipient.publicKey.size)
+            assertEquals(MlKem768KeyPair.PRIVATE_KEY_SIZE, recipient.privateKey.size)
+
+            val encapsulated = kem.encapsulate(recipient.publicKey)
+            val ciphertext = encapsulated.ciphertext
+            assertEquals(MlKem768Encapsulation.CIPHERTEXT_SIZE, ciphertext.size)
+            assertEquals(MlKem768Encapsulation.SHARED_SECRET_SIZE, encapsulated.sharedSecret.size)
+
+            val decapsulated = kem.decapsulate(ciphertext, recipient.privateKey)
+            assertTrue(encapsulated.sharedSecret.constantTimeEquals(decapsulated))
+            decapsulated.wipe()
+
+            val modified = ciphertext.copyOf().also { it[0] = (it[0].toInt() xor 1).toByte() }
+            val rejected = kem.decapsulate(modified, recipient.privateKey)
+            assertFalse(encapsulated.sharedSecret.constantTimeEquals(rejected))
+            rejected.wipe()
+
+            assertFailsWith<CryptoException.InvalidCiphertext> {
+                kem.decapsulate(ciphertext.copyOf(MlKem768Encapsulation.CIPHERTEXT_SIZE - 1), recipient.privateKey)
+            }
+            val invalidPrivateKey = SecretBytes.adopt(ByteArray(1))
+            try {
+                assertFailsWith<CryptoException.InvalidPrivateKey> { kem.decapsulate(ciphertext, invalidPrivateKey) }
+            } finally {
+                invalidPrivateKey.wipe()
+            }
+            encapsulated.sharedSecret.wipe()
+        } finally {
+            recipient.close()
+        }
+    }
+
+    /** NIST ACVP-Server ML-KEM-keyGen-FIPS203, ML-KEM-768, test case 26. */
+    public fun checkMlKem768KeyGenKat(
+        factory: (SecureRandomSource) -> MlKem768,
+        hmac: HmacSha256,
+    ) {
+        val d = "662f991d44c84d2580dd89393968ec2ddd33b905195c3596ec5293cd714f78cb".hexToByteArray()
+        val z = "c843f5583d31b7593c28859da3a127764d124352b6a7cc5b87d74ffc22894e05".hexToByteArray()
+        val entropy = d + z
+        val random = FixedRandomSource(entropy)
+        val pair = factory(random).generateKeyPair()
+        try {
+            val hmacKey = ByteArray(32) { it.toByte() }
+            assertEquals(
+                "628a69894ddaf1b51829ebcb9a90aea59db9b87582a1baf31e74008f67355f52",
+                hmac.mac(hmacKey, pair.publicKey.copyBytes()).toHexString(),
+            )
+            assertEquals(
+                "365b291456d0bb9c0cb6aaed57c2837df5fb3605a3586cc704133370bd6c40eb",
+                pair.privateKey.withBytes { hmac.mac(hmacKey, it) }.toHexString(),
+            )
+            assertEquals(entropy.size, random.consumedBytes)
+        } finally {
+            pair.close()
+            random.wipe()
+        }
+
+    }
+
+    /** Fixed-seed interoperability vector shared by the JVM and Wasm providers. */
+    public fun checkMlKem768InteroperabilityKat(
+        factory: (SecureRandomSource) -> MlKem768,
+        hmac: HmacSha256,
+    ) {
+        val random = FixedRandomSource(ByteArray(96) { it.toByte() })
+        val kem = factory(random)
+        val pair = kem.generateKeyPair()
+        try {
+            val encapsulated = kem.encapsulate(pair.publicKey)
+            try {
+                val key = ByteArray(32) { it.toByte() }
+                val ciphertextHash = hmac.mac(key, encapsulated.ciphertext).toHexString()
+                val secretHash = encapsulated.sharedSecret.withBytes { hmac.mac(key, it) }.toHexString()
+                assertEquals(
+                    "77de092f4fc406013208ba8fc8a860a5fa9013d4e677e9b4a13a89672c9a9cb3",
+                    ciphertextHash,
+                )
+                assertEquals(
+                    "5d5449d94e67630276506e2a7694577be493c2809c564dc138ab8c96829afcf2",
+                    secretHash,
+                )
+                val decapsulated = kem.decapsulate(encapsulated.ciphertext, pair.privateKey)
+                try {
+                    assertTrue(encapsulated.sharedSecret.constantTimeEquals(decapsulated))
+                } finally {
+                    decapsulated.wipe()
+                }
+                assertEquals(96, random.consumedBytes)
+            } finally {
+                encapsulated.sharedSecret.wipe()
+            }
+        } finally {
+            pair.close()
+            random.wipe()
+        }
     }
 
     /** RFC 8032 тест 1 (seed/pub) върху НАШИЯ домейн-свързан payload: детерминиран подпис, еднакъв на всички платформи. */
@@ -154,9 +259,29 @@ public object CryptoConformance {
         checkDomainEncoding()
         checkSha512(suite.sha512)
         checkKeyAgreement(suite.keyAgreement)
+        checkMlKem768(requireNotNull(suite.mlKem768) { "CryptoSuite must provide ML-KEM-768" })
         checkSignatures(suite.signer, suite.verifier)
         checkKdf(suite.kdf)
         checkAeadBehavior(suite.aead)
         checkRandom(suite.random)
+    }
+
+    private class FixedRandomSource(private val entropy: ByteArray) : SecureRandomSource {
+        var consumedBytes: Int = 0
+            private set
+
+        override fun nextBytes(length: Int): ByteArray {
+            require(length >= 0 && consumedBytes + length <= entropy.size)
+            return entropy.copyOfRange(consumedBytes, consumedBytes + length).also { consumedBytes += length }
+        }
+
+        override fun fillBytes(target: ByteArray, offset: Int, length: Int) {
+            require(offset >= 0 && length >= 0 && offset + length <= target.size)
+            nextBytes(length).copyInto(target, offset)
+        }
+
+        fun wipe() {
+            entropy.fill(0)
+        }
     }
 }

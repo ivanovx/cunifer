@@ -1,6 +1,8 @@
 package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.PublicKeyBytes
+import dev.starken.e2ee.crypto.MlKem768Encapsulation
+import dev.starken.e2ee.crypto.ProtocolVersion
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -24,6 +26,27 @@ class PreKeyMessageCodecTest {
             assertEquals(otp, decoded.oneTimePreKeyId)
             assertEquals(PeerAddress("alice", 1), decoded.sender)
             assertEquals(inner, decoded.inner)
+        }
+
+        @Test
+        fun versionTwoMessageCarriesMlKemCiphertextAroundTheVersionOneRatchetPacket() {
+            val ciphertext = ByteArray(MlKem768Encapsulation.CIPHERTEXT_SIZE) { 3 }
+            val message = PreKeyMessage(
+                ProtocolVersion.V2, 1, PeerAddress("alice", 1), 77, key(1), key(2), key(3),
+                5, null, ByteArray(64) { 7 }, inner, 14, ciphertext,
+            )
+            val encoded = message.encode()
+            val decoded = PreKeyMessage.decode(encoded)
+            assertContentEquals(encoded, decoded.encode())
+            assertEquals(ProtocolVersion.V2, decoded.version)
+            assertEquals(1, decoded.inner.version)
+            assertEquals(14, decoded.oneTimeMlKemPreKeyId)
+            assertContentEquals(ciphertext, checkNotNull(decoded.oneTimeMlKemCiphertext))
+            for (len in 0 until encoded.size) {
+                assertFailsWith<ProtocolError.MalformedPacket>("v2 len=$len") {
+                    PreKeyMessage.decode(encoded.copyOf(len))
+                }
+            }
         }
     }
 

@@ -30,15 +30,38 @@ public class PreKeyFactory(private val suite: CryptoSuite) {
         return List(count) { OneTimePreKeyRecord(startId + it, suite.keyAgreement.generateKeyPair()) }
     }
 
+    public fun generateOneTimeMlKemPreKeys(startId: Int, count: Int): List<OneTimeMlKemPreKeyRecord> {
+        require(startId >= 0 && count in 1..MAX_BATCH && startId.toLong() + count <= Int.MAX_VALUE) { "invalid batch" }
+        val mlKem = suite.mlKem768 ?: throw ProtocolError.PostQuantumUnavailable()
+        return List(count) { OneTimeMlKemPreKeyRecord(startId + it, mlKem.generateKeyPair()) }
+    }
+
+    public fun signOneTimeMlKemPreKey(
+        identity: IdentityKeyPair,
+        address: PeerAddress,
+        registrationId: Int,
+        record: OneTimeMlKemPreKeyRecord,
+    ): OneTimeMlKemPreKeyUpload {
+        val payload = PreKeyBundle.oneTimeMlKemSignedPayload(
+            address, registrationId, identity.signing.publicKey, identity.dh.publicKey,
+            record.id, record.keyPair.publicKey,
+        )
+        val signature = suite.signer.sign(
+            identity.signing.privateKey, payload, PreKeyBundle.oneTimeMlKemSigningDomain(suite.suiteId),
+        )
+        return OneTimeMlKemPreKeyUpload(record.id, record.keyPair.publicKey, signature)
+    }
+
     public fun buildBundle(
         address: PeerAddress,
         registrationId: Int,
         identity: IdentityKeyPair,
         signedPreKey: SignedPreKeyRecord,
         oneTimePreKey: OneTimePreKeyRecord? = null,
+        oneTimeMlKemPreKey: OneTimeMlKemPreKeyUpload? = null,
     ): PreKeyBundle =
         PreKeyBundle(
-            version = ProtocolVersion.V1,
+            version = if (oneTimeMlKemPreKey == null) ProtocolVersion.V1 else ProtocolVersion.V2,
             suiteId = suite.suiteId,
             address = address,
             registrationId = registrationId,
@@ -50,6 +73,9 @@ public class PreKeyFactory(private val suite: CryptoSuite) {
             signedPreKeySignature = signedPreKey.signature,
             oneTimePreKeyId = oneTimePreKey?.id,
             oneTimePreKey = oneTimePreKey?.keyPair?.publicKey,
+            oneTimeMlKemPreKeyId = oneTimeMlKemPreKey?.id,
+            oneTimeMlKemPreKey = oneTimeMlKemPreKey?.publicKey,
+            oneTimeMlKemPreKeySignature = oneTimeMlKemPreKey?.signature,
         )
 
     public companion object {

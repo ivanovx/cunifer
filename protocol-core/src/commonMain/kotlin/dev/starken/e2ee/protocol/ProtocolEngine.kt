@@ -4,7 +4,9 @@ import dev.starken.e2ee.crypto.CryptoException
 import dev.starken.e2ee.crypto.CryptoSuite
 import dev.starken.e2ee.crypto.KeyPairBytes
 import dev.starken.e2ee.crypto.ProtocolVersion
+import dev.starken.e2ee.crypto.SecretBytes
 import dev.starken.e2ee.protocol.domain.handshake.X3dh
+import dev.starken.e2ee.protocol.domain.handshake.PqXdh
 import dev.starken.e2ee.protocol.domain.session.ConsumedKey
 import dev.starken.e2ee.protocol.domain.session.SessionOutcome
 import dev.starken.e2ee.protocol.domain.session.SessionRatchetService
@@ -38,6 +40,7 @@ public class ProtocolEngine(
     private val kdf = RatchetKdf(suite.kdf)
     private val ratchet = SessionRatchetService(suite, kdf, MessageCipher(suite, kdf), skippedKeys, limits)
     private val x3dh = X3dh(suite)
+    private val pqXdh = PqXdh(suite, x3dh)
     private val validator = PreKeyBundleValidator(suite, identities, bundlePolicy)
 
     public suspend fun hasSession(peer: PeerAddress): Boolean = sessions.sessionRegistrationId(peer) != null
@@ -147,9 +150,11 @@ public class ProtocolEngine(
         val pending = work.pending ?: return packet.encode()
         val identity = identities.getLocalIdentity()
         return PreKeyMessage(
-            ProtocolVersion.V1, suite.suiteId, local, pending.registrationId,
+            if (pending.oneTimeMlKemPreKeyId == null) ProtocolVersion.V1 else ProtocolVersion.V2,
+            suite.suiteId, local, pending.registrationId,
             identity.signing.publicKey, identity.dh.publicKey, pending.ephemeralKey,
             pending.signedPreKeyId, pending.oneTimePreKeyId, pending.signature, packet,
+            pending.oneTimeMlKemPreKeyId, pending.oneTimeMlKemCiphertext,
         ).encode()
     }
 
@@ -179,7 +184,14 @@ public class ProtocolEngine(
                     // повторно доставено първо съобщение на вече установена сесия: обикновен път, без нов X3DH
                     decryptAndCommit(local, from, existing, message.inner, appContext)
                 } else {
-                    acceptNewSession(local, from, existing, message, appContext)
+                    val mlKemId = message.oneTimeMlKemPreKeyId
+                    if (mlKemId == null) {
+                        acceptNewSession(local, from, existing, message, appContext)
+                    } else {
+                        locks.withSessionLock("one-time-mlkem:$mlKemId", limits.lockTimeoutMillis) {
+                            acceptNewSession(local, from, existing, message, appContext)
+                        }
+                    }
                 }
             } finally {
                 existing?.close()
@@ -277,6 +289,7 @@ public class ProtocolEngine(
         val payload = PreKeyMessage.signedPayload(
             message.sender, local, message.registrationId, message.identitySigningKey, message.identityDhKey,
             message.ephemeralKey, message.signedPreKeyId, message.oneTimePreKeyId,
+            message.oneTimeMlKemPreKeyId, message.oneTimeMlKemCiphertext,
         )
         val signatureValid = try {
             suite.verifier.verify(
@@ -299,15 +312,44 @@ public class ProtocolEngine(
         val signedPreKey = preKeys.loadSignedPreKey(message.signedPreKeyId) ?: throw ProtocolError.KeyExpiredOrRotated()
         val oneTimeId = message.oneTimePreKeyId
         val oneTimePreKey = if (oneTimeId == null) null else preKeys.loadOneTimePreKey(oneTimeId) ?: throw ProtocolError.HandshakeFailed()
+        val oneTimeMlKemId = message.oneTimeMlKemPreKeyId
+        val oneTimeMlKemPreKey = if (oneTimeMlKemId == null) null
+        else preKeys.loadOneTimeMlKemPreKey(oneTimeMlKemId) ?: throw ProtocolError.HandshakeFailed()
 
         // 4) X3DH + първоначално състояние на отговарящата страна
         val identity = identities.getLocalIdentity()
         // prekey записите са независими копия: затваряме ги веднага щом X3DH е готов
         val initial = try {
-            val secret = try {
+            val classicalSecret = try {
                 x3dh.respond(identity, signedPreKey, oneTimePreKey, message.identityDhKey, message.ephemeralKey)
             } catch (e: CryptoException.InvalidPublicKey) {
                 throw ProtocolError.InvalidPublicKey(e)
+            }
+            val secret = if (oneTimeMlKemPreKey == null || oneTimeMlKemId == null) {
+                classicalSecret
+            } else {
+                try {
+                    pqXdh.respond(
+                        classicalSecret,
+                        checkNotNull(message.oneTimeMlKemCiphertext),
+                        oneTimeMlKemPreKey.keyPair.privateKey,
+                        message.sender,
+                        local,
+                        message.registrationId,
+                        identities.getRegistrationId(),
+                        message.identitySigningKey,
+                        message.identityDhKey,
+                        identity.dh.publicKey,
+                        message.ephemeralKey,
+                        message.signedPreKeyId,
+                        signedPreKey.keyPair.publicKey,
+                        oneTimeId,
+                        oneTimeMlKemId,
+                        oneTimeMlKemPreKey.keyPair.publicKey,
+                    )
+                } finally {
+                    classicalSecret.wipe()
+                }
             }
             SessionState(
                 sessionId = newSessionId(),
@@ -327,6 +369,7 @@ public class ProtocolEngine(
         } finally {
             signedPreKey.close()
             oneTimePreKey?.close()
+            oneTimeMlKemPreKey?.close()
         }
 
         // 5) дешифриране на вътрешното съобщение; при грешка нищо не е променено и one-time prekey-ят остава
@@ -344,7 +387,9 @@ public class ProtocolEngine(
             } finally {
                 record.close()
             }
-            if (oneTimeId != null) preKeys.consumeOneTimePreKey(oneTimeId)
+            if (!preKeys.consumeOneTimePreKeys(oneTimeId, oneTimeMlKemId)) {
+                throw ProtocolError.HandshakeFailed()
+            }
             if (trust != TrustDecision.TRUSTED && from.userId != local.userId) identities.recordIdentity(from.userId, remoteKeys)
             return outcome.plaintext
         } finally {
@@ -361,14 +406,32 @@ public class ProtocolEngine(
         identity: IdentityKeyPair,
         registrationId: Int,
     ): SessionState {
-        val initiation = x3dh.initiate(identity, bundle)
-        val ephemeralPublic = initiation.ephemeral.publicKey
-        initiation.ephemeral.close()
-        val ratchet = suite.keyAgreement.generateKeyPair()
+        val initiationSecret: SecretBytes
+        val ephemeral: KeyPairBytes
+        val mlKemCiphertext: ByteArray?
+        if (bundle.version == ProtocolVersion.V2) {
+            val initiation = pqXdh.initiate(identity, bundle, local, registrationId)
+            initiationSecret = initiation.secret
+            ephemeral = initiation.ephemeral
+            mlKemCiphertext = initiation.mlKemCiphertext
+        } else {
+            val initiation = x3dh.initiate(identity, bundle)
+            initiationSecret = initiation.secret
+            ephemeral = initiation.ephemeral
+            mlKemCiphertext = null
+        }
+        val ephemeralPublic = ephemeral.publicKey
+        ephemeral.close()
+        val ratchet = try {
+            suite.keyAgreement.generateKeyPair()
+        } catch (t: Throwable) {
+            initiationSecret.wipe()
+            throw t
+        }
         val step = try {
             val dh = suite.keyAgreement.agree(ratchet.privateKey, bundle.signedPreKey)
             try {
-                kdf.rootStep(initiation.secret, dh)
+                kdf.rootStep(initiationSecret, dh)
             } finally {
                 dh.wipe()
             }
@@ -376,14 +439,15 @@ public class ProtocolEngine(
             ratchet.close()
             throw t
         } finally {
-            initiation.secret.wipe()
+            initiationSecret.wipe()
         }
         val payload = PreKeyMessage.signedPayload(
             local, peer, registrationId, identity.signing.publicKey, identity.dh.publicKey,
             ephemeralPublic, bundle.signedPreKeyId, bundle.oneTimePreKeyId,
+            bundle.oneTimeMlKemPreKeyId, mlKemCiphertext,
         )
         val signature = suite.signer.sign(
-            identity.signing.privateKey, payload, PreKeyMessage.signingDomain(ProtocolVersion.V1, suite.suiteId),
+            identity.signing.privateKey, payload, PreKeyMessage.signingDomain(bundle.version, suite.suiteId),
         )
         return SessionState(
             sessionId = newSessionId(),
@@ -398,7 +462,10 @@ public class ProtocolEngine(
             sendChain = RatchetChain(step.chainKey, 0),
             recvChain = null,
             previousSendChainLength = 0L,
-            pending = PendingPreKey(ephemeralPublic, bundle.signedPreKeyId, bundle.oneTimePreKeyId, signature, registrationId),
+            pending = PendingPreKey(
+                ephemeralPublic, bundle.signedPreKeyId, bundle.oneTimePreKeyId, signature, registrationId,
+                bundle.oneTimeMlKemPreKeyId, mlKemCiphertext,
+            ),
         )
     }
 

@@ -1,7 +1,10 @@
 package dev.starken.e2ee.backend
 
 import dev.starken.e2ee.crypto.ConstantTime
+import dev.starken.e2ee.crypto.CryptoException
+import dev.starken.e2ee.crypto.PublicKeyBytes
 import dev.starken.e2ee.protocol.BundlePolicy
+import dev.starken.e2ee.protocol.OneTimeMlKemPreKeyUpload
 import dev.starken.e2ee.protocol.PeerAddress
 import dev.starken.e2ee.protocol.PreKeyBundle
 import dev.starken.e2ee.protocol.PreKeyBundleVerifier
@@ -18,12 +21,13 @@ public class BundleVerifier
         maxSignedPreKeyAgeMillis: Long = 30L * 24 * 60 * 60 * 1000,
         maxClockSkewMillis: Long = 5L * 60 * 1000,
     ) {
+        private val suites = allowedSuiteIds.associateWith { Suites.forId(it) }
         private val verifiers: Map<Int, PreKeyBundleVerifier>
 
         init {
             require(allowedSuiteIds.isNotEmpty()) { "at least one suite must be allowed" }
             val policy = BundlePolicy(maxSignedPreKeyAgeMillis, maxClockSkewMillis)
-            verifiers = allowedSuiteIds.associateWith { PreKeyBundleVerifier(Suites.forId(it), policy) }
+            verifiers = suites.mapValues { (_, suite) -> PreKeyBundleVerifier(suite, policy) }
         }
 
         @JvmOverloads
@@ -59,6 +63,52 @@ public class BundleVerifier
                 signedPreKeyId = bundle.signedPreKeyId,
                 signedPreKeyTimestampMillis = bundle.signedPreKeyTimestampMillis,
                 oneTimePreKeyId = bundle.oneTimePreKeyId,
+                oneTimeMlKemPreKeyId = bundle.oneTimeMlKemPreKeyId,
             )
+        }
+
+        @Throws(ProtocolError::class)
+        public fun verifyOneTimeMlKemPreKeyUpload(
+            suiteId: Int,
+            authenticatedUserId: String,
+            authenticatedDeviceId: Int,
+            registrationId: Int,
+            identitySigningKey: ByteArray,
+            identityDhKey: ByteArray,
+            preKey: OneTimeMlKemPreKeyUpload,
+        ) {
+            require(registrationId >= 0) { "registrationId must be non-negative" }
+            val suite = suites[suiteId] ?: throw ProtocolError.HandshakeFailed()
+            if (suite.mlKem768 == null) throw ProtocolError.PostQuantumUnavailable()
+            val signingKey = try {
+                PublicKeyBytes(identitySigningKey)
+            } catch (e: IllegalArgumentException) {
+                throw ProtocolError.InvalidPublicKey(e)
+            }
+            val dhKey = try {
+                PublicKeyBytes(identityDhKey)
+            } catch (e: IllegalArgumentException) {
+                throw ProtocolError.InvalidPublicKey(e)
+            }
+            verifiers.getValue(suiteId).verifyDhPublicKey(dhKey)
+            val payload = PreKeyBundle.oneTimeMlKemSignedPayload(
+                PeerAddress(authenticatedUserId, authenticatedDeviceId),
+                registrationId,
+                signingKey,
+                dhKey,
+                preKey.id,
+                preKey.publicKey,
+            )
+            val valid = try {
+                suite.verifier.verify(
+                    signingKey,
+                    payload,
+                    preKey.signature,
+                    PreKeyBundle.oneTimeMlKemSigningDomain(suiteId),
+                )
+            } catch (e: CryptoException.InvalidPublicKey) {
+                throw ProtocolError.InvalidPublicKey(e)
+            }
+            if (!valid) throw ProtocolError.InvalidSignature()
         }
     }

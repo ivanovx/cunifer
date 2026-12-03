@@ -41,6 +41,7 @@ class Party(
         }
         return factory.buildBundle(address, registrationId, identity, spk, otp)
     }
+
 }
 
 class ProtocolEngineTest {
@@ -87,6 +88,7 @@ class ProtocolEngineTest {
             assertEquals("a$i", txt(bob.engine.decrypt(alice.address, alice.engine.encrypt(bob.address, msg("a$i")))))
             assertEquals("b$i", txt(alice.engine.decrypt(bob.address, bob.engine.encrypt(alice.address, msg("b$i")))))
         }
+
     }
 
     @Test

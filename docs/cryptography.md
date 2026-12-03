@@ -16,6 +16,7 @@ classDiagram
     class KeyDerivationFunction
     class Sha512
     class AeadCipher
+    class MlKem768
     class SecureRandomSource
     class HkdfSha256
     class HmacSha256
@@ -30,6 +31,7 @@ classDiagram
     CryptoSuite *-- KeyDerivationFunction
     CryptoSuite *-- Sha512
     CryptoSuite *-- AeadCipher
+    CryptoSuite o-- MlKem768
     CryptoSuite *-- SecureRandomSource
     KeyDerivationFunction <|.. HkdfSha256
     HkdfSha256 --> HmacSha256
@@ -49,6 +51,7 @@ classDiagram
 | `KeyDerivationFunction` | Derive secret output from `SecretBytes` and a domain context |
 | `HkdfSha256`, `HmacSha256` | Common HKDF-SHA256 composition and HMAC contract |
 | `AeadCipher` | Authenticated encryption/decryption; implementations use a 32-byte key, 12-byte nonce, and 16-byte tag |
+| `MlKem768` | FIPS 203 ML-KEM-768 key generation, encapsulation, and implicit-rejection decapsulation |
 | `Sha512`, `SecureRandomSource` | Hashing and cryptographically secure random bytes |
 | `DomainContext` | Versioned purpose/context/salt encoding used for KDF and signature separation |
 | `SecretBytes` | Mutable secret-byte owner with copy, scoped access, equality helper, and explicit wipe/close |
@@ -61,7 +64,7 @@ classDiagram
 
 ### JVM provider
 
-`:crypto-provider-jvm` maps the interfaces to Java Cryptography Architecture implementations.
+`:crypto-provider-jvm` maps the interfaces to Java Cryptography Architecture implementations and Bouncy Castle ML-KEM-768.
 
 <!-- mermaid-checked: all class identifiers are unique and relationships use valid Mermaid classDiagram syntax -->
 ```mermaid
@@ -74,6 +77,7 @@ classDiagram
     class JcaHmacSha256
     class JcaSha512
     class JcaAeadCipher
+    class JcaMlKem768
     class AeadKind
     class JcaSecureRandomSource
     class KeyAgreement
@@ -87,10 +91,12 @@ classDiagram
     Signer <|.. JcaEd25519Signer
     SignatureVerifier <|.. JcaEd25519Verifier
     AeadCipher <|.. JcaAeadCipher
+    MlKem768 <|.. JcaMlKem768
     CryptoSuite --> JcaX25519KeyAgreement
     CryptoSuite --> JcaEd25519Signer
     CryptoSuite --> JcaEd25519Verifier
     CryptoSuite --> JcaAeadCipher
+    CryptoSuite --> JcaMlKem768
     CryptoSuite --> JcaHmacSha256
     CryptoSuite --> JcaSha512
     CryptoSuite --> JcaSecureRandomSource
@@ -100,7 +106,7 @@ classDiagram
 
 ### Wasm provider
 
-`:crypto-provider-wasm` uses `libsodium-wrappers-sumo`. `SodiumCryptoSuite.create()` is suspending because it awaits libsodium initialization. It returns suite ID 2 with X25519, Ed25519, HKDF-SHA256, SHA-512, ChaCha20-Poly1305, and a libsodium-backed random source. The browser application should initialize this once before use.
+`:crypto-provider-wasm` uses `libsodium-wrappers-sumo` for classical primitives and `@noble/post-quantum` for ML-KEM-768. `SodiumCryptoSuite.create()` is suspending because it awaits libsodium initialization. It returns suite ID 2 with X25519, Ed25519, HKDF-SHA256, SHA-512, ChaCha20-Poly1305, a libsodium-backed random source, and ML-KEM-768. The browser application should initialize this once before use.
 
 The provider's public structure corresponds to the JVM provider: `SodiumKeyAgreement`, `SodiumEd25519Signer`, `SodiumEd25519Verifier`, `SodiumHmacSha256`, `SodiumSha512`, `SodiumChaCha20Poly1305`, and `SodiumRandomSource`.
 
@@ -139,6 +145,8 @@ classDiagram
 
 The suite ID is written into bundles and packets and is bound into signed or authenticated protocol contexts. It is not dynamically negotiated. A sender and recipient must be configured for compatible suites before exchanging bundles.
 
+Both providers expose FIPS 203 ML-KEM-768 with 1,184-byte public keys, 2,400-byte private keys, 1,088-byte ciphertexts, and 32-byte shared secrets. The implementations use the suite's cryptographic random source for ML-KEM coins. Version-1 X3DH remains unchanged; version-2 session establishment mixes the X3DH and one-time ML-KEM secrets using a transcript-bound, domain-separated KDF.
+
 | Suite ID | Key agreement | Signatures | KDF / digest | AEAD | Available provider |
 |---:|---|---|---|---|---|
 | 1 | X25519 | Ed25519 | HKDF-SHA256 / SHA-512 | AES-256-GCM | JVM |
@@ -148,7 +156,7 @@ For JVM-to-Wasm interoperability, configure the JVM provider with `AeadKind.CHAC
 
 ## Conformance tests
 
-`:crypto-conformance` contains shared checks used by both providers. They include known-answer vectors for HMAC-SHA256, SHA-512, X25519, Ed25519, HKDF, and ChaCha20-Poly1305, along with AEAD tampering/AAD behavior and random-source checks. JVM tests additionally exercise AES-GCM. These tests establish compatibility against the included vectors; they are not a formal verification or a substitute for an independent security audit.
+`:crypto-conformance` contains shared checks used by both providers. They include known-answer vectors for HMAC-SHA256, SHA-512, X25519, Ed25519, HKDF, ChaCha20-Poly1305, and NIST ACVP ML-KEM-768 key generation, along with a deterministic ML-KEM encapsulation fixture shared by both providers. AEAD tampering/AAD behavior and random-source checks are also covered. JVM tests additionally exercise AES-GCM. These tests establish compatibility against the included vectors; they are not a formal verification or a substitute for an independent security audit.
 
 ## Key and memory handling
 

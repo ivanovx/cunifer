@@ -1,6 +1,8 @@
 package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.PublicKeyBytes
+import dev.starken.e2ee.crypto.MlKem768PublicKey
+import dev.starken.e2ee.crypto.ProtocolVersion
 import kotlin.test.Test
 import kotlin.test.assertContentEquals
 import kotlin.test.assertEquals
@@ -34,6 +36,55 @@ class PreKeyBundleCodecTest {
             assertEquals(PeerAddress("bob", 2), decoded.address)
             assertEquals(withOtp, decoded.oneTimePreKey != null)
             if (!withOtp) assertNull(decoded.oneTimePreKeyId)
+        }
+
+        @Test
+        fun versionTwoBundleCarriesItsSignedOneTimeMlKemPreKey() {
+            val bundle = PreKeyBundle(
+                version = ProtocolVersion.V2,
+                suiteId = 2,
+                address = PeerAddress("bob", 2),
+                registrationId = 77,
+                identitySigningKey = key(1),
+                identityDhKey = key(2),
+                signedPreKeyId = 5,
+                signedPreKey = key(3),
+                signedPreKeyTimestampMillis = 1_700_000_000_000L,
+                signedPreKeySignature = ByteArray(64) { 9 },
+                oneTimeMlKemPreKeyId = 14,
+                oneTimeMlKemPreKey = MlKem768PublicKey(ByteArray(MlKem768PublicKey.PUBLIC_KEY_SIZE) { 6 }),
+                oneTimeMlKemPreKeySignature = ByteArray(64) { 7 },
+            )
+            val encoded = bundle.encode()
+            val decoded = PreKeyBundle.decode(encoded)
+            assertContentEquals(encoded, decoded.encode())
+            assertEquals(ProtocolVersion.V2, decoded.version)
+            assertEquals(14, decoded.oneTimeMlKemPreKeyId)
+            assertEquals(bundle.oneTimeMlKemPreKey, decoded.oneTimeMlKemPreKey)
+            assertContentEquals(bundle.oneTimeMlKemPreKeySignature, decoded.oneTimeMlKemPreKeySignature)
+            for (len in 0 until encoded.size) {
+                assertFailsWith<ProtocolError.MalformedPacket>("v2 len=$len") {
+                    PreKeyBundle.decode(encoded.copyOf(len))
+                }
+            }
+        }
+
+        @Test
+        fun versionTwoRequiresTheCompleteMlKemPreKey() {
+            assertFailsWith<IllegalArgumentException> {
+                PreKeyBundle(
+                    version = ProtocolVersion.V2,
+                    suiteId = 2,
+                    address = PeerAddress("bob", 2),
+                    registrationId = 77,
+                    identitySigningKey = key(1),
+                    identityDhKey = key(2),
+                    signedPreKeyId = 5,
+                    signedPreKey = key(3),
+                    signedPreKeyTimestampMillis = 1_700_000_000_000L,
+                    signedPreKeySignature = ByteArray(64) { 9 },
+                )
+            }
         }
     }
 
