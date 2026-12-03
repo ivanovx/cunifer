@@ -123,23 +123,31 @@ private fun jsAcquireLock(name: String): Promise<JsAny?> =
     js(
         """new Promise(function(resolve, reject) {
   if (typeof navigator === 'undefined' || !navigator.locks) { resolve('unsupported'); return; }
-  navigator.locks.request('starken-e2ee:' + name, { ifAvailable: true }, function(lock) {
+  var requestPromise = navigator.locks.request('starken-e2ee:' + name, { ifAvailable: true }, function(lock) {
     if (!lock) { resolve('busy'); return null; }
     resolve('acquired');
     return new Promise(function(release) {
       globalThis.__starkenLockReleasers = globalThis.__starkenLockReleasers || {};
-      globalThis.__starkenLockReleasers[name] = release;
+      globalThis.__starkenLockReleasers[name] = function() {
+        release();
+        return requestPromise;
+      };
     });
-  }).catch(reject);
+  });
+  requestPromise.catch(reject);
 })""",
     )
 
-private fun jsReleaseLock(name: String) {
+private fun jsReleaseLock(name: String): Promise<JsAny?> =
     js(
-        """var releasers = globalThis.__starkenLockReleasers;
-if (releasers && releasers[name]) { releasers[name](); delete releasers[name]; }""",
+        """new Promise(function(resolve, reject) {
+  var releasers = globalThis.__starkenLockReleasers;
+  if (!releasers || !releasers[name]) { resolve(null); return; }
+  var done = releasers[name]();
+  delete releasers[name];
+  Promise.resolve(done).then(function() { resolve(null); }, reject);
+})""",
     )
-}
 
 private fun jsString(value: JsAny?): String = js("String(value)")
 
@@ -219,12 +227,12 @@ public class IndexedDbBlobBackend private constructor(
         mutex.withLock {
             if (closed) return@withLock
             closed = true
-            try {
-                withContext(NonCancellable) {
+            withContext(NonCancellable) {
+                try {
                     storage { jsCloseDb(db).await() }
+                } finally {
+                    if (lockName != null) storage { jsReleaseLock(lockName).await() }
                 }
-            } finally {
-                if (lockName != null) jsReleaseLock(lockName)
             }
         }
     }
@@ -257,7 +265,7 @@ public class IndexedDbBlobBackend private constructor(
                     try {
                         db?.let { storage { jsCloseDb(it).await() } }
                     } finally {
-                        if (lockAcquired) jsReleaseLock(name)
+                        if (lockAcquired) storage { jsReleaseLock(name).await() }
                     }
                 }
                 throw e

@@ -16,41 +16,39 @@
 - **Източници:** [backend-java build](backend-java/build.gradle.kts),
   [Gradle build](build.gradle.kts), [Java backend](docs/backend-java.md).
 
-## Отворени
-
 ### ML-KEM и PQXDH-style установяване на сесия
 
-- **Липса:** Библиотеката има класически X3DH-style протокол и класически
-  Double Ratchet, но няма ML-KEM интерфейс/провайдър или PQXDH-style handshake.
-- **Необходимо:** Поддържан стандартизиран ML-KEM за Kotlin/Wasm, документиран
-  и прегледан transcript/KDF, версиониран wire формат и общи known-answer и
-  протоколни тестове. Да не се пише собствена ML-KEM примитивна реализация.
-- **Напредък:** Добавени са общият ML-KEM-768 API, JVM/Wasm провайдърите,
-  V2 хибридно X3DH+ML-KEM установяване, подписани еднократни KEM prekey-и,
-  защитено съхранение и backend bundle validation/assembly.
+- **Статус:** Имплементирано. Добавени са общият ML-KEM-768 API, JVM/Wasm
+  провайдърите, V2 хибридно X3DH+ML-KEM установяване, подписани еднократни KEM
+  prekey-и, защитено съхранение и backend bundle validation/assembly.
 - **Проверка:** FIPS 203 key-generation KAT и общ детерминистичен ML-KEM
   interoperability vector; protocol handshake, tampering и prekey lifecycle
   тестове минават на JVM и Wasm/Node.
-- **Остава:** Независим криптографски преглед преди production употреба.
+- **Release gate:** Независим криптографски преглед трябва да мине преди
+  production употреба.
 - **Източници:** [Cryptography](docs/cryptography.md),
   [Protocol core](docs/protocol-core.md), [план на клиента](../../../.github/specs/web-client/plan.md).
 
 ### Затваряне на IndexedDB store
 
-- **Състояние:** Завършено. `openBrowserBlobStore()` връща `BrowserBlobStore` с
-  suspending `close()`. Затварянето изчаква активните транзакции преди да освободи
-  Web Lock-а; cleanup при отмяна и грешка при отваряне също освобождава ресурси.
+- **Статус:** Завършено. `openBrowserBlobStore()` връща `BrowserBlobStore` с
+  suspending `close()`. Затварянето изчаква активните транзакции и потвърденото
+  освобождаване на Web Lock-а; cleanup при отмяна и грешка при отваряне също
+  освобождава ресурсите.
 - **Източници:** [IndexedDbBlobBackend.kt](storage-indexeddb/src/wasmJsMain/kotlin/dev/starken/e2ee/storage/idb/IndexedDbBlobBackend.kt),
   [Build and testing](docs/build-and-testing.md).
 
 ### Браузърни тестове за IndexedDB и Web Locks
 
-- **Състояние:** Добавени браузърни runtime тестове за запис/повторно отваряне,
+- **Статус:** Завършено. Браузърни runtime тестове за запис/повторно отваряне,
   rollback на неуспешна транзакция, блокиране на втори писател и освобождаване на
-  заключването при затваряне. Пускат се с
-  `.\gradlew.bat :storage-indexeddb:wasmJsBrowserTest -Pe2ee.wasm.browserTests=true`.
+  заключването при затваряне минаха в ChromeHeadless. И Node/Wasm тестът също
+  мина с `:storage-indexeddb:wasmJsNodeTest`. Браузърният тест се пуска с
+  `.\gradlew.bat :storage-indexeddb:wasmJsBrowserTest '-Pe2ee.wasm.browserTests=true'`.
 - **Източници:** [Build and testing](docs/build-and-testing.md),
   [Persistence](docs/persistence.md).
+
+## Отворени
 
 ### Независима проверка и fuzzing
 

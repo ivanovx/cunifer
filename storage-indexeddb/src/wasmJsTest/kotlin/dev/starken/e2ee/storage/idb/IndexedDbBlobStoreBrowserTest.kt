@@ -15,13 +15,20 @@ private fun browserApisAvailable(): Boolean =
 
 private fun uniqueDatabaseName(): String = js("'starken-e2ee-test-' + Date.now() + '-' + Math.random()")
 
+private suspend fun openStoreForTest(name: String): BrowserBlobStore =
+    try {
+        openBrowserBlobStore(name)
+    } catch (error: ProtocolError.StorageError) {
+        throw IllegalStateException("Browser store open failed: ${error.cause?.message ?: error.cause}", error)
+    }
+
 class IndexedDbBlobStoreBrowserTest {
     @Test
     fun persistsDataAndReleasesExclusiveLockOnClose() = runTest {
         if (!browserApisAvailable()) return@runTest
 
         val name = uniqueDatabaseName()
-        val first = openBrowserBlobStore(name)
+        val first = openStoreForTest(name)
         first.transaction { transaction ->
             transaction.put("meta", "browser-test", byteArrayOf(1, 2, 3))
         }
@@ -48,7 +55,7 @@ class IndexedDbBlobStoreBrowserTest {
         }
         assertTrue(closedStoreRejectedTransactions)
 
-        val reopened = openBrowserBlobStore(name)
+        val reopened = openStoreForTest(name)
         try {
             assertContentEquals(
                 byteArrayOf(1, 2, 3),
@@ -67,7 +74,7 @@ class IndexedDbBlobStoreBrowserTest {
         if (!browserApisAvailable()) return@runTest
 
         val name = uniqueDatabaseName()
-        val store = openBrowserBlobStore(name)
+        val store = openStoreForTest(name)
         try {
             val failed = try {
                 store.transaction { transaction ->
@@ -83,7 +90,7 @@ class IndexedDbBlobStoreBrowserTest {
             store.close()
         }
 
-        val reopened = openBrowserBlobStore(name)
+        val reopened = openStoreForTest(name)
         try {
             assertFalse(reopened.transaction { transaction -> transaction.get("meta", "aborted") != null })
         } finally {
