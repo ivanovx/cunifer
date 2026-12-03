@@ -117,9 +117,25 @@ LinkingValidator.checkLinkingRequest(requestBytes);
 - Всички методи хвърлят подтипове на `ProtocolError` (проверени изключения в Java). Класовете са thread-safe (без споделено състояние).
 - Препоръка за сървъра: на акаунт закачай идентичния ключ при първата регистрация и подавай закачените ключове при всяко следващо качване.
 
+## Сравнение с Signal libsignal
+
+Съпоставката е с upstream [`signalapp/libsignal`](https://github.com/signalapp/libsignal/tree/b248c7c0fff748b3a105cdd224e9205144996b6c), проверен на 03.12.2026. Това са две отделни реализации, а не взаимозаменяеми библиотеки.
+
+| Област | Този проект | `signalapp/libsignal` |
+|---|---|---|
+| Цел и обхват | Kotlin Multiplatform библиотека за собствен E2EE протокол; фокус върху 1:1 сесии, устройства и storage за приложение. | Rust реализацията и Java, Swift и TypeScript обвивки, използвани от официалните Signal приложения и сървъри. [README на libsignal](https://github.com/signalapp/libsignal/blob/b248c7c0fff748b3a105cdd224e9205144996b6c/README.md) изрично казва, че употребата извън Signal не се поддържа. |
+| Криптография и протокол | X3DH + Double Ratchet, с отделни Ed25519 signing и X25519 DH идентични ключове. Използва собствени KDF контексти, cipher-suite IDs и wire формати ([`X3dh.kt`](./protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/X3dh.kt), [`Identity.kt`](./protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/Identity.kt), [`WirePacket.kt`](./protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/WirePacket.kt)). | Има собствени типове, handshake-и, message формати и state serialization. В проверения upstream `main` има и [PQXDH с ML-KEM](https://github.com/signalapp/libsignal/blob/b248c7c0fff748b3a105cdd224e9205144996b6c/rust/protocol/src/pqxdh.rs), [Triple Ratchet/SPQR](https://github.com/signalapp/libsignal/blob/b248c7c0fff748b3a105cdd224e9205144996b6c/rust/protocol/src/triple_ratchet.rs) и [групови sender keys](https://github.com/signalapp/libsignal/blob/b248c7c0fff748b3a105cdd224e9205144996b6c/rust/protocol/src/group_cipher.rs). |
+| Съвместимост | Не е wire-съвместим с Signal и не може да общува с официалните Signal клиенти. Съвпадението при X3DH/Double Ratchet означава сходен подход, не идентични формати или ключове. Safety number-ът е отделно реализиран съвместимо. | Използва протоколните формати и API-та на Signal; API и вътрешни bridge слоеве могат да се променят. |
+| Платформи и storage | JVM и Kotlin/Wasm; включва SQLite и IndexedDB адаптери. Android/native таргетите и браузърният runtime тест на IndexedDB остават работа. | Rust ядро с Java, Swift и TypeScript/native интеграции; приложението интегрира libsignal със собственото си съхранение чрез предоставените store интерфейси. |
+| Зрялост | Build-ът и тестовете минават, включително с warnings-as-errors. Това проверява имплементацията спрямо наличните тестове, но не е криптографски одит. Fuzz/property тестовете и външният одит още липсват. | Значително по-голям и дългогодишно използван проект със собствени тестови и release процеси; външната употреба все пак не се поддържа официално. |
+
+**Избор:** ако изискването е съвместимост със Signal — използвай официалния libsignal, след като оцениш поддръжката и лиценза. Ако целта е собствен E2EE протокол в Kotlin приложение, тази библиотека предлага по-пряка Kotlin интеграция и готови storage адаптери, но протоколът остава отделен и преди продукционна употреба изисква липсващите тестове и независим криптографски одит.
+
+**Лиценз:** този проект е Apache 2.0 ([`LICENSE`](./LICENSE)); libsignal е AGPL-3.0 ([лицензът на libsignal](https://github.com/signalapp/libsignal/blob/b248c7c0fff748b3a105cdd224e9205144996b6c/LICENSE)). Преди включване на libsignal в разпространяван продукт направи лицензионна проверка.
+
 ## Статус и отворени решения
 
-**Реализирано (не е компилирано/пускано в средата, в която е писано — първото нещо е `./gradlew build`):** примитиви и две
+**Реализирано (локално проверено с `./gradlew build --no-parallel` и `./gradlew build -Pe2ee.werror=true --no-parallel`):** примитиви и две
 провайдър-реализации (JCA, libsodium/Wasm) с общи known-answer тестове; wire формати; подписани prekey bundles и валидация;
 X3DH + Double Ratchet; сесии с архив; постоянен шифрован сторидж (SQLite, IndexedDB); много устройства (свързване, списък,
 fan-out); жизнен цикъл на prekeys; Java API за backend; общи тестове на engine-а за JVM и Wasm.
