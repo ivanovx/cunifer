@@ -2,6 +2,8 @@
 
 package dev.starken.e2ee.crypto.wasm
 
+import kotlin.js.ExperimentalWasmJsInterop
+
 import dev.starken.e2ee.crypto.AeadCipher
 import dev.starken.e2ee.crypto.Bytes
 import dev.starken.e2ee.crypto.ConstantTime

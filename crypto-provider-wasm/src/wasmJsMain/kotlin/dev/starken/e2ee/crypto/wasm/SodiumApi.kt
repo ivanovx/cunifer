@@ -2,9 +2,14 @@
 
 package dev.starken.e2ee.crypto.wasm
 
-import org.khronos.webgl.Uint8Array
+import kotlin.js.ExperimentalWasmJsInterop
+
 import kotlin.js.JsAny
 import kotlin.js.Promise
+
+internal external interface Uint8Array : JsAny {
+    val length: Int
+}
 
 internal external interface SodiumKeyPair : JsAny {
     val publicKey: Uint8Array

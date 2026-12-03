@@ -70,7 +70,7 @@ class BackendApiTest {
 
         val unsupportedSuite = bundleBytes().also { it[1] = 9 }
         assertFailsWith<ProtocolError.HandshakeFailed> { verifier.verifyUpload(unsupportedSuite, "bob", 2, now) }
-        assertFailsWith<ProtocolError.MalformedPacket> { verifier.verifyUpload(ByteArray(10), "bob", 2, now) }
+        assertFailsWith<ProtocolError.MalformedPacket> { verifier.verifyUpload(bundleBytes().copyOf(10), "bob", 2, now) }
 
         val onlyChaCha = BundleVerifier(listOf(2))
         assertFailsWith<ProtocolError.HandshakeFailed> { onlyChaCha.verifyUpload(bundleBytes(AeadKind.AES_256_GCM), "bob", 2, now) }
@@ -137,7 +137,7 @@ class BackendApiTest {
         assertEquals(1, info.senderDeviceId)
         assertEquals(preKey.size, info.sizeBytes)
 
-        assertFailsWith<ProtocolError.MalformedPacket> { PacketInspector.inspect(ByteArray(5)) }
+        assertFailsWith<ProtocolError.MalformedPacket> { PacketInspector.inspect(byteArrayOf(1, 1, 9, 0, 0)) }
         assertFailsWith<ProtocolError.MalformedPacket> { PacketInspector.inspect(inner.encode(), maxPacketBytes = 10) }
     }
 

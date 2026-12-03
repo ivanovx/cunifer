@@ -2,6 +2,8 @@
 
 package dev.starken.e2ee.storage.idb
 
+import kotlin.js.ExperimentalWasmJsInterop
+
 import dev.starken.e2ee.protocol.ProtocolError
 import dev.starken.e2ee.protocol.storage.BlobBackend
 import dev.starken.e2ee.protocol.storage.BlobChange
@@ -9,12 +11,13 @@ import dev.starken.e2ee.protocol.storage.BlobRow
 import dev.starken.e2ee.protocol.storage.BlobStore
 import dev.starken.e2ee.protocol.storage.CachingBlobStore
 import kotlinx.coroutines.await
-import org.khronos.webgl.Uint8Array
-import org.khronos.webgl.get
-import org.khronos.webgl.set
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.js.JsAny
 import kotlin.js.Promise
+
+private external interface Uint8Array : JsAny {
+    val length: Int
+}
 
 // ---------------------------------------------------------------------------------------------------------
 // Тънки JS помощници. Целият състав е в js() тела (изискване на Kotlin/Wasm); стойностите са само JsAny/String/Int.
@@ -111,12 +114,18 @@ if (releasers && releasers[name]) { releasers[name](); delete releasers[name]; }
 private fun jsString(value: JsAny?): String = js("String(value)")
 
 private fun ByteArray.toUint8Array(): Uint8Array {
-    val out = Uint8Array(size)
-    for (i in indices) out[i] = this[i]
+    val out = newUint8Array(size)
+    for (i in indices) setUint8ArrayValue(out, i, this[i])
     return out
 }
 
-private fun Uint8Array.toByteArrayCopy(): ByteArray = ByteArray(length) { this[it] }
+private fun Uint8Array.toByteArrayCopy(): ByteArray = ByteArray(length) { uint8ArrayValue(this, it) }
+
+private fun newUint8Array(length: Int): Uint8Array = js("new Uint8Array(length)")
+
+private fun uint8ArrayValue(array: Uint8Array, index: Int): Byte = js("array[index]")
+
+private fun setUint8ArrayValue(array: Uint8Array, index: Int, value: Byte): Byte = js("array[index] = value")
 
 /** Всяка JS грешка става [ProtocolError.StorageError]; отмяната на корутината и протоколните грешки минават непроменени. */
 private suspend fun <T> storage(block: suspend () -> T): T =

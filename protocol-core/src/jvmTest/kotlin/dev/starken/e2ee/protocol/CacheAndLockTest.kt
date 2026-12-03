@@ -1,6 +1,7 @@
 package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.SecretBytes
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -63,6 +64,7 @@ class SkippedKeyCacheTest {
     }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class SessionLockManagerTest {
     @Test
     fun serializesAccessPerKey() = runTest {

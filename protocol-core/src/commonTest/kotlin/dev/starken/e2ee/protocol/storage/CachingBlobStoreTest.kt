@@ -27,7 +27,8 @@ class CachingBlobStoreTest {
             it.delete("t", "a")
         }
         assertEquals(1, backend.commits.size)
-        assertEquals(3, backend.commits.single().size)
+        assertEquals(listOf("a", "b"), backend.commits.single().map { it.key })
+        assertNull(backend.commits.single().first().value)
         assertNull(backend.valueOf("t", "a"))
         assertContentEquals(byteArrayOf(2), backend.valueOf("t", "b"))
         assertContentEquals(byteArrayOf(2), store.transaction { it.get("t", "b") })
