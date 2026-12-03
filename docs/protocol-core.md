@@ -1,0 +1,218 @@
+# Protocol Core
+
+`:protocol-core` contains the pairwise E2EE API and protocol state machine. Its public types remain in `dev.starken.e2ee.protocol`; internal X3DH and ratchet services are in dedicated domain packages.
+
+## Public surface and class model
+
+`ProtocolEngine` is the main application-facing facade. Its core operations are `establishSession`, `encrypt`, `decrypt`, `resetSession`, `acceptIdentityChange`, and `hasSession`. The engine delegates crypto operations to the injected `CryptoSuite` and state operations to store interfaces.
+
+<!-- mermaid-checked: all class identifiers are unique and relationships use valid Mermaid classDiagram syntax -->
+```mermaid
+classDiagram
+    class ProtocolEngine
+    class X3dh
+    class SessionRatchetService
+    class PreKeyBundleValidator
+    class PreKeyBundleVerifier
+    class MessageCipher
+    class CryptoSuite
+    class IdentityKeyStore
+    class PreKeyStore
+    class SessionStore
+    class TransactionalSessionStore
+    class SkippedKeyCache
+    class SessionRecord
+    class SessionState
+    class RatchetChain
+    class PendingPreKey
+    class PreKeyBundle
+    class PreKeyMessage
+    class WirePacket
+    class PairwiseContext
+
+    ProtocolEngine --> X3dh : creates initial secret
+    ProtocolEngine --> SessionRatchetService : delegates ratchet work
+    ProtocolEngine --> PreKeyBundleValidator : validates remote bundle
+    ProtocolEngine --> IdentityKeyStore : loads and records identity
+    ProtocolEngine --> PreKeyStore : reads and consumes prekeys
+    ProtocolEngine --> SessionStore : saves session records
+    SessionRatchetService --> SkippedKeyCache : reads skipped keys
+    SessionRatchetService --> MessageCipher : encrypts and authenticates
+    SessionRatchetService --> CryptoSuite : performs DH
+    PreKeyBundleValidator --> PreKeyBundleVerifier : checks bundle
+    PreKeyBundleVerifier --> CryptoSuite : verifies keys and signature
+    SessionRecord *-- SessionState : current and archived
+    SessionState *-- RatchetChain : send and receive chains
+    SessionState --> PendingPreKey : first-message metadata
+    PreKeyBundle --> PreKeyMessage : contributes handshake inputs
+    PreKeyMessage *-- WirePacket : contains first encrypted packet
+    MessageCipher --> PairwiseContext : constructs authenticated context
+    SessionStore <|.. TransactionalSessionStore
+```
+
+`SessionRatchetService`, `X3dh`, and the `SkippedEntry`/`ConsumedKey`/`SessionOutcome` transfer models are internal. Public store interfaces and models retain their existing FQCNs for compatibility.
+
+## Session establishment and first message
+
+1. The initiating application obtains a signed `PreKeyBundle` from its own service. That service may attach an available one-time prekey.
+2. `PreKeyBundleValidator` checks version, suite, expected device address, signed-prekey age and clock skew, DH public keys, signature, and identity trust.
+3. `ProtocolEngine.establishSession` derives the X3DH shared secret, initializes the initiator's ratchet state, and persists the new session. Any existing session is archived up to `ProtocolLimits.maxArchivedSessions`.
+4. While `PendingPreKey` remains set, outbound encrypted payloads are wrapped in a signed `PreKeyMessage`. The ratchet state is saved before packet bytes are returned.
+5. The responder validates the prekey message signature and trust, loads its signed and optional one-time prekeys, derives the X3DH secret, and attempts to authenticate/decrypt the inner `WirePacket`.
+6. Only after successful AEAD authentication does the responder commit session state and skipped keys, consume the one-time prekey, and record a new trusted identity.
+7. Receiving a reply clears the initiator's pending-prekey metadata; later packets use the ordinary `WirePacket` form.
+
+<!-- mermaid-checked: every participant uses `participant Id as "Label"`, no \n in aliases/messages/notes, every alt/opt/loop closed by end, no `:` inside any alias -->
+```mermaid
+sequenceDiagram
+    participant AppA as "Initiator application"
+    participant EngineA as "ProtocolEngine A"
+    participant Relay as "Application relay"
+    participant EngineB as "ProtocolEngine B"
+    participant StoreB as "Responder stores"
+    participant CryptoB as "Responder CryptoSuite"
+
+    AppA->>Relay: Request recipient prekey bundle
+    Relay-->>AppA: Signed bundle and optional one-time prekey
+    AppA->>EngineA: establishSession with bundle
+    EngineA->>EngineA: Validate address signature age keys and trust
+    alt Bundle rejected or identity untrusted
+        EngineA-->>AppA: Return typed ProtocolError
+    else Bundle accepted
+        EngineA->>EngineA: Derive X3DH secret and initialize session
+        EngineA->>EngineA: Persist session with pending prekey metadata
+        AppA->>EngineA: Encrypt first payload
+        EngineA->>EngineA: Ratchet encrypt and sign PreKeyMessage
+        EngineA->>EngineA: Persist advanced state before returning bytes
+        EngineA-->>AppA: Return encoded PreKeyMessage
+        AppA->>Relay: Send opaque packet
+        Relay->>EngineB: Deliver packet with transport sender address
+        EngineB->>EngineB: Decode packet and verify sender signature
+        EngineB->>StoreB: Evaluate identity trust and load prekeys
+        EngineB->>CryptoB: Derive responder X3DH secret
+        EngineB->>EngineB: Ratchet decrypt inner WirePacket
+        alt AEAD authentication fails
+            EngineB-->>Relay: Return error without state commit
+        else AEAD authentication succeeds
+            EngineB->>StoreB: Commit session and skipped keys
+            EngineB->>StoreB: Consume one-time prekey and record identity
+            EngineB-->>Relay: Return plaintext to application
+        end
+    end
+```
+
+The relay is an application-owned boundary in this diagram; it is not implemented by this repository. When the configured session store implements `TransactionalSessionStore`, the session and skipped-key changes are committed in one storage transaction. Other `SessionStore` implementations use the ordered fallback path documented in [Persistence](persistence.md).
+
+## Message ratchet and authentication behavior
+
+`encrypt` serializes operations per peer with `SessionLockManager`, derives a one-time message seed from the sending chain, constructs the packet header and pairwise AAD, encrypts, and persists the advanced state before returning bytes.
+
+`decrypt` first applies bounded packet decoding, then locks the peer session. It tries the current session and archived sessions. The ratchet works on a copy; a skipped-key hit is authenticated before the cache entry is removed. With a normal chain advance, the engine derives the candidate key and skipped keys, authenticates the packet, then commits the candidate state. Authentication or validation failure does not release plaintext or commit the candidate state.
+
+<!-- mermaid-checked: every participant uses `participant Id as "Label"`, no \n in aliases/messages/notes, every alt/opt/loop closed by end, no `:` inside any alias -->
+```mermaid
+sequenceDiagram
+    participant App as "Receiving application"
+    participant Engine as "ProtocolEngine"
+    participant Lock as "Per peer lock"
+    participant Cache as "Skipped key cache"
+    participant Ratchet as "Session ratchet"
+    participant Store as "Session store"
+    participant Cipher as "MessageCipher"
+
+    App->>Engine: decrypt sender packet and app context
+    Engine->>Engine: Decode packet and check version and suite
+    Engine->>Lock: Acquire sender session lock
+    Engine->>Store: Load current and archived sessions
+    Engine->>Cache: Look up key for packet ratchet key and counter
+    alt Skipped key exists
+        Engine->>Cipher: Authenticate packet with cached seed
+        alt Authentication fails
+            Cipher-->>Engine: Raise authentication error
+            Engine-->>App: Return error and keep cache entry
+        else Authentication succeeds
+            Engine->>Cache: Remove consumed skipped key
+            Engine-->>App: Return plaintext
+        end
+    else No skipped key
+        Engine->>Ratchet: Work on candidate session copy
+        Ratchet->>Cipher: Derive message key and authenticate
+        alt Authentication fails
+            Cipher-->>Ratchet: Raise authentication error
+            Ratchet-->>Engine: Discard candidate state
+            Engine-->>App: Return error without commit
+        else Authentication succeeds
+            Cipher-->>Ratchet: Return plaintext and candidate changes
+            Engine->>Store: Commit state and skipped key changes
+            Engine-->>App: Return plaintext
+        end
+    end
+```
+
+## Wire and handshake objects
+
+| Type | Role |
+|---|---|
+| `PreKeyBundle` | Signed public identity and signed-prekey material; an optional one-time prekey can be attached for a fetch |
+| `PreKeyMessage` | Initial-message envelope with the sender's public identity, ephemeral key, prekey identifiers, signature, and inner packet |
+| `WirePacket` | Ordinary pairwise ratchet packet |
+| `InboundPacket` | Parses the packet type and delegates to `PreKeyMessage` or `WirePacket` decoding |
+| `PairwiseContext` / `AadBuilder` | Binds direction, peer addresses, identity DH keys, header, suite, version, and application context into AEAD AAD |
+| `BinaryReader` / `BinaryWriter` | Strict big-endian and length-prefixed codecs used by wire and storage formats |
+
+### Wire compatibility contract
+
+`WirePacket` version 1 has a 43-byte authenticated header: version (1 byte), suite ID (1), packet type (1), ratchet public key (32), previous-chain counter (4), and message counter (4). The encoded packet then contains a 4-byte ciphertext length followed by ciphertext and AEAD tag. The nonce is not transmitted; message-key expansion derives it.
+
+`PreKeyMessage` uses packet type 2 and contains a length-prefixed inner `WirePacket`. `WirePacket` itself carries message type 1 only. Decoders reject unsupported versions, malformed lengths, unexpected trailing bytes, unknown packet types, and packets above `ProtocolLimits.maxPacketBytes` (1 MiB by default). These formats are custom and are not Signal wire formats.
+
+## Prekey maintenance
+
+`PreKeyManager.maintain(serverOneTimePreKeyCount)` rotates the signed prekey when due, removes retained signed prekeys past the retention period, and replenishes one-time prekeys when the server's reported count is below the low watermark. Generated private material is stored locally before upload data is returned to the caller.
+
+| Default policy | Value |
+|---|---:|
+| Signed-prekey rotation interval | 7 days |
+| Signed-prekey retention | 30 days |
+| One-time-prekey low watermark | 20 |
+| One-time-prekey target server count | 100 |
+| Maximum generated batch | 1,000 |
+
+The application is responsible for uploading the returned bundle and one-time public keys and for supplying the current server-side one-time-prekey count on subsequent calls. `currentSignedPreKeyBundle()` supports initial publication or re-publication.
+
+## Device, trust, and fan-out features
+
+### Device linking
+
+`DeviceLinkInitiator.start()` creates a one-time ephemeral X25519 key pair and a `LinkingRequest` suitable for transfer by QR. `DeviceLinkAuthorizer.authorize()` on the primary device checks version, suite, request age, and clock skew, derives a shared secret, and encrypts the account identity into a `ProvisioningEnvelope`. The new device calls `LinkingSession.accept()` to authenticate/decrypt the envelope and verify identity-key consistency. The server may relay request and envelope bytes but does not learn the identity private keys.
+
+The default request age is five minutes with one minute of clock skew. The request's encoded size is 58 bytes. The application must provide an authenticated, non-substitutable pairing channel and assign the new device ID.
+
+<!-- mermaid-checked: every participant uses `participant Id as "Label"`, no \n in aliases/messages/notes, every alt/opt/loop closed by end, no `:` inside any alias -->
+```mermaid
+sequenceDiagram
+    participant NewDevice as "New device"
+    participant Primary as "Primary device"
+    participant Relay as "Application relay"
+
+    NewDevice->>NewDevice: Create ephemeral key and link request
+    NewDevice->>Primary: Transfer request through verified QR pairing
+    Primary->>Primary: Check request version suite and age
+    Primary->>Primary: Derive shared key and encrypt identity payload
+    Primary->>Relay: Submit opaque provisioning envelope
+    Relay->>NewDevice: Relay envelope bytes
+    NewDevice->>NewDevice: Authenticate envelope and verify identity consistency
+    NewDevice->>NewDevice: Persist provisioned identity in application storage
+```
+
+### Device directory and fan-out
+
+`DeviceListReconciler` validates a fresh device list (32 devices by default), deletes sessions for removed or re-registered devices, and persists the sorted list. `FanOutPlanner` constructs recipient and optional self-sync targets, marks each `READY`, `NEEDS_SESSION`, or `STALE_SESSION`, and treats an unavailable device list as an error. `FanOutExecutor` encrypts with bounded concurrency (8 by default), collects per-target `ProtocolError` failures, and propagates unrelated exceptions.
+
+Identity trust is stored per user, while sessions and prekeys are device-scoped via `PeerAddress(userId, deviceId)`. A key change can be rejected by policy and later accepted explicitly with `acceptIdentityChange`, which resets sessions for the supplied devices before recording the new identity.
+
+## Limits and errors
+
+`ProtocolLimits.DEFAULT` bounds packet size (1 MiB), skipped messages per chain (1,000), total cached skipped keys (2,000), lock wait (5 seconds), skipped-key TTL (7 days), and archived sessions per peer (5). `ProtocolError` is a sealed hierarchy for trust, parsing, handshake, replay, authentication, storage, and timeout failures. Its messages are designed not to include keys, plaintext, nonces, or raw packets.
+
+The repository does not implement group sender-key encryption, group session persistence, media encryption, or a full server. A group AAD encoder alone does not provide a group messaging protocol.
