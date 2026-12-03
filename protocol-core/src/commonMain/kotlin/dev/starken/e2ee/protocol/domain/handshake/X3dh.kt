@@ -1,4 +1,4 @@
-package dev.starken.e2ee.protocol
+package dev.starken.e2ee.protocol.domain.handshake
 
 import dev.starken.e2ee.crypto.Bytes
 import dev.starken.e2ee.crypto.CryptoSuite
@@ -8,6 +8,10 @@ import dev.starken.e2ee.crypto.KeyPairBytes
 import dev.starken.e2ee.crypto.ProtocolVersion
 import dev.starken.e2ee.crypto.PublicKeyBytes
 import dev.starken.e2ee.crypto.SecretBytes
+import dev.starken.e2ee.protocol.IdentityKeyPair
+import dev.starken.e2ee.protocol.OneTimePreKeyRecord
+import dev.starken.e2ee.protocol.PreKeyBundle
+import dev.starken.e2ee.protocol.SignedPreKeyRecord
 
 /**
  * X3DH (Signal spec): със IK = идентичен X25519 ключ, EK = ефемерен ключ на инициатора, SPK/OPK = prekeys на Боб:

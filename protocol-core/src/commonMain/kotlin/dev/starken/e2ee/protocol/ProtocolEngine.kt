@@ -4,7 +4,11 @@ import dev.starken.e2ee.crypto.CryptoException
 import dev.starken.e2ee.crypto.CryptoSuite
 import dev.starken.e2ee.crypto.KeyPairBytes
 import dev.starken.e2ee.crypto.ProtocolVersion
-import dev.starken.e2ee.crypto.SecretBytes
+import dev.starken.e2ee.protocol.domain.handshake.X3dh
+import dev.starken.e2ee.protocol.domain.session.ConsumedKey
+import dev.starken.e2ee.protocol.domain.session.SessionOutcome
+import dev.starken.e2ee.protocol.domain.session.SessionRatchetService
+import dev.starken.e2ee.protocol.domain.session.SkippedEntry
 
 public class EstablishedSession(
     public val sessionId: String,
@@ -38,26 +42,9 @@ public class ProtocolEngine(
     private val bundlePolicy: BundlePolicy = BundlePolicy(),
 ) {
     private val kdf = RatchetKdf(suite.kdf)
-    private val cipher = MessageCipher(suite, kdf)
+    private val ratchet = SessionRatchetService(suite, kdf, MessageCipher(suite, kdf), skippedKeys, limits)
     private val x3dh = X3dh(suite)
     private val validator = PreKeyBundleValidator(suite, identities, bundlePolicy)
-
-    private class SkippedEntry(val keyId: ByteArray, val number: Long, val seed: SecretBytes)
-
-    private class ConsumedKey(val scope: String, val keyId: ByteArray, val counter: Long)
-
-    /** [newState] е null, когато ключът е взет от кеша и състоянието на сесията не се променя. */
-    private class SessionOutcome(
-        val plaintext: ByteArray,
-        val newState: SessionState?,
-        val skipped: List<SkippedEntry>,
-        val consumed: ConsumedKey?,
-    ) {
-        fun close() {
-            newState?.close()
-            skipped.forEach { it.seed.wipe() }
-        }
-    }
 
     public suspend fun hasSession(peer: PeerAddress): Boolean = sessions.sessionRegistrationId(peer) != null
 
@@ -152,11 +139,8 @@ public class ProtocolEngine(
         val record = sessions.load(peer) ?: throw ProtocolError.SessionNotFound()
         try {
             val work = record.current // record е наше частно копие — мутираме на място
-            val chain = checkNotNull(work.sendChain) { "session has no sending chain" }
             val context = PairwiseContext(local, peer, work.localIdentityDhKey, work.remoteIdentityDhKey)
-            val packet = cipher.seal(
-                chain.step(kdf), work.dhSelf.publicKey, work.previousSendChainLength, plaintext, context, appContext,
-            )
+            val packet = ratchet.encrypt(work, plaintext, context, appContext)
             val bytes = outgoing(local, work, packet)
             sessions.saveAtomic(peer, record) // persist-before-release
             return bytes
@@ -221,7 +205,7 @@ public class ProtocolEngine(
         var firstError: ProtocolError? = null
         for ((index, candidate) in candidates.withIndex()) {
             val outcome = try {
-                decryptWithSession(local, candidate, packet, appContext)
+                ratchet.decrypt(local, candidate, packet, appContext)
             } catch (e: ProtocolError) {
                 if (firstError == null) firstError = e
                 continue
@@ -284,104 +268,6 @@ public class ProtocolEngine(
         record.previous.forEachIndexed { i, s -> if (i != index - 1) archived += s.copy() }
         while (archived.size > limits.maxArchivedSessions) archived.removeAt(archived.size - 1).close()
         return SessionRecord(promoted, archived)
-    }
-
-    /**
-     * Дешифрира върху КОПИЕ на [session]: кеш на пропуснати ключове -> (при нов ratchet ключ) пропускане на
-     * остатъка от старата верига до PN и DH ratchet стъпка -> пропускане до N -> AEAD. Нищо в [session] не се пипа.
-     */
-    private suspend fun decryptWithSession(
-        local: PeerAddress,
-        session: SessionState,
-        packet: WirePacket,
-        appContext: ByteArray,
-    ): SessionOutcome {
-        val context = PairwiseContext(session.remote, local, session.remoteIdentityDhKey, session.localIdentityDhKey)
-        val keyId = packet.ratchetKey.copyBytes()
-
-        val cached = skippedKeys.get(session.sessionId, keyId, packet.counter)
-        if (cached != null) {
-            try {
-                val plaintext = cipher.open(cached, packet, context, appContext)
-                return SessionOutcome(plaintext, null, emptyList(), ConsumedKey(session.sessionId, keyId, packet.counter))
-            } finally {
-                cached.wipe()
-            }
-        }
-
-        val work = session.copy()
-        val skipped = ArrayList<SkippedEntry>()
-        try {
-            // Нов ratchet ключ ИЛИ още няма приемна верига (напр. подправен пакет с ключа на signed prekey-а):
-            // и в двата случая се прави DH ratchet стъпка върху копието; подправен пакет пада на AEAD.
-            if (work.recvChain == null || work.dhRemote != packet.ratchetKey) {
-                dhRatchet(work, packet, skipped)
-            }
-            val chain = checkNotNull(work.recvChain)
-            val advance = chain.advanceTo(packet.counter, limits.maxSkippedMessagesPerChain, kdf)
-            var committed = false
-            try {
-                val plaintext = cipher.open(advance.message.seed, packet, context, appContext)
-                advance.skipped.forEach { skipped += SkippedEntry(keyId, it.number, it.seed) }
-                chain.close()
-                work.recvChain = advance.chainAfter
-                advance.message.seed.wipe()
-                work.pending = null // получихме отговор: първото съобщение е доставено
-                committed = true
-                return SessionOutcome(plaintext, work, skipped, null)
-            } finally {
-                if (!committed) advance.close()
-            }
-        } catch (e: CryptoException.InvalidPublicKey) {
-            work.close()
-            skipped.forEach { it.seed.wipe() }
-            throw ProtocolError.InvalidPublicKey(e)
-        } catch (t: Throwable) {
-            work.close()
-            skipped.forEach { it.seed.wipe() }
-            throw t
-        }
-    }
-
-    /** Double Ratchet DHRatchet: пази остатъка на старата верига до PN, после нов RK/CKr и нов DHs/CKs. */
-    private fun dhRatchet(work: SessionState, packet: WirePacket, skipped: MutableList<SkippedEntry>) {
-        val oldRemote = work.dhRemote
-        val oldChain = work.recvChain
-        if (oldChain != null) {
-            val oldKeyId = checkNotNull(oldRemote).copyBytes()
-            val skip = oldChain.skipTo(packet.previousCounter, limits.maxSkippedMessagesPerChain, kdf)
-            skip.skipped.forEach { skipped += SkippedEntry(oldKeyId, it.number, it.seed) }
-            oldChain.close()
-            work.recvChain = skip.chainAfter
-        }
-
-        work.previousSendChainLength = work.sendChain?.counter ?: 0L
-        work.dhRemote = packet.ratchetKey
-
-        val dh1 = suite.keyAgreement.agree(work.dhSelf.privateKey, packet.ratchetKey)
-        val step1 = try {
-            kdf.rootStep(work.rootKey, dh1)
-        } finally {
-            dh1.wipe()
-        }
-        work.rootKey.wipe()
-        work.rootKey = step1.rootKey
-        work.recvChain?.close()
-        work.recvChain = RatchetChain(step1.chainKey, 0)
-
-        val fresh = suite.keyAgreement.generateKeyPair()
-        val dh2 = suite.keyAgreement.agree(fresh.privateKey, packet.ratchetKey)
-        val step2 = try {
-            kdf.rootStep(work.rootKey, dh2)
-        } finally {
-            dh2.wipe()
-        }
-        work.rootKey.wipe()
-        work.rootKey = step2.rootKey
-        work.dhSelf.close()
-        work.dhSelf = fresh
-        work.sendChain?.close()
-        work.sendChain = RatchetChain(step2.chainKey, 0)
     }
 
     // ---------------------------------------------------------------- X3DH responder
@@ -451,7 +337,7 @@ public class ProtocolEngine(
 
         // 5) дешифриране на вътрешното съобщение; при грешка нищо не е променено и one-time prekey-ят остава
         val outcome = try {
-            decryptWithSession(local, initial, message.inner, appContext)
+            ratchet.decrypt(local, initial, message.inner, appContext)
         } finally {
             initial.close()
         }
