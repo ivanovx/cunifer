@@ -4,19 +4,6 @@ import dev.starken.e2ee.crypto.KeyPairBytes
 import dev.starken.e2ee.crypto.PublicKeyBytes
 import dev.starken.e2ee.crypto.SecretBytes
 
-/** X3DH данни на инициатора, докато не е получен първи отговор — до тогава всяко съобщение е [PreKeyMessage]. */
-public class PendingPreKey(
-    public val ephemeralKey: PublicKeyBytes,
-    public val signedPreKeyId: Int,
-    public val oneTimePreKeyId: Int?,
-    signature: ByteArray,
-    public val registrationId: Int,
-) {
-    private val signatureBytes: ByteArray = signature.copyOf()
-
-    public val signature: ByteArray get() = signatureBytes.copyOf()
-}
-
 /**
  * Състояние на Double Ratchet за една сесия (spec: RK, DHs, DHr, CKs, CKr, PN; Ns/Nr са броячите на веригите).
  * Мутира се САМО върху копие ([copy]) и се записва след успешна автентикация — виж [ProtocolEngine].
@@ -78,37 +65,5 @@ public class SessionState(
         dhSelf.close()
         sendChain?.close()
         recvChain?.close()
-    }
-}
-
-/**
- * Всички сесии към един peer: [current] (с нея се пише) и ограничен архив [previous] — нужен за закъснели
- * съобщения и за едновременно инициирани сесии (при дешифриране се пробват всички; успешната става current).
- */
-public class SessionRecord(
-    public val current: SessionState,
-    previous: List<SessionState> = emptyList(),
-) : AutoCloseable {
-    private val previousList: List<SessionState> = previous.toList()
-
-    public val previous: List<SessionState> get() = previousList
-
-    public fun copy(): SessionRecord = SessionRecord(current.copy(), previousList.map { it.copy() })
-
-    public fun hasBaseKey(key: PublicKeyBytes): Boolean =
-        current.baseKey == key || previousList.any { it.baseKey == key }
-
-    /** Нова текуща сесия; старата текуща влиза в архива (копия), излишните се зануляват. [newCurrent] се поема. */
-    public fun withNewCurrent(newCurrent: SessionState, maxArchived: Int): SessionRecord {
-        val archived = ArrayList<SessionState>()
-        archived += current.copy()
-        previousList.forEach { archived += it.copy() }
-        while (archived.size > maxArchived) archived.removeAt(archived.size - 1).close()
-        return SessionRecord(newCurrent, archived)
-    }
-
-    override fun close() {
-        current.close()
-        previousList.forEach { it.close() }
     }
 }

@@ -4,17 +4,6 @@ import dev.starken.e2ee.crypto.AeadCipher
 import dev.starken.e2ee.crypto.ProtocolVersion
 import dev.starken.e2ee.crypto.PublicKeyBytes
 
-/** MESSAGE е [WirePacket]; PREKEY_MESSAGE (първо съобщение с X3DH данни) има собствен формат — виж [PreKeyMessage]. */
-public enum class PacketType(public val code: Int) {
-    MESSAGE(1),
-    PREKEY_MESSAGE(2),
-    ;
-
-    public companion object {
-        public fun fromCode(code: Int): PacketType? = entries.firstOrNull { it.code == code }
-    }
-}
-
 /**
  * Каноничен формат (version 1), всичко big-endian:
  *

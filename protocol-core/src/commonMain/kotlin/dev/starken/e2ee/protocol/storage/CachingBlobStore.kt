@@ -3,29 +3,6 @@ package dev.starken.e2ee.protocol.storage
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-public class BlobRow(public val table: String, public val key: String, value: ByteArray) {
-    private val valueBytes: ByteArray = value.copyOf()
-
-    public val value: ByteArray get() = valueBytes.copyOf()
-}
-
-/** [value] = null означава изтриване. */
-public class BlobChange(public val table: String, public val key: String, value: ByteArray?) {
-    private val valueBytes: ByteArray? = value?.copyOf()
-
-    public val value: ByteArray? get() = valueBytes?.copyOf()
-}
-
-/**
- * Асинхронен трайен слой под [CachingBlobStore] (напр. IndexedDB в браузъра, където няма синхронен достъп).
- * [commit] ТРЯБВА да е атомарен: или всички промени, или нито една.
- */
-public interface BlobBackend {
-    public suspend fun loadAll(): List<BlobRow>
-
-    public suspend fun commit(changes: List<BlobChange>)
-}
-
 /**
  * [BlobStore] с пълно копие в паметта върху асинхронен [BlobBackend]. Транзакцията изпълнява [BlobStore.transaction]
  * блока СИНХРОННО върху паметта (така SQL-подобният блокиращ договор важи и за браузъра), после записва промените

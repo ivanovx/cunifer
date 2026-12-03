@@ -1,18 +1,5 @@
 package dev.starken.e2ee.protocol
 
-import dev.starken.e2ee.crypto.PublicKeyBytes
-
-/**
- * Контекст на двустранна сесия. Редът има значение: (sender, recipient) е ПОСОКА — така пакет от
- * A към B не може да бъде отразен обратно към A. Идентичностните ключове са част от AD, както в X3DH.
- */
-public class PairwiseContext(
-    public val sender: PeerAddress,
-    public val recipient: PeerAddress,
-    public val senderIdentityKey: PublicKeyBytes,
-    public val recipientIdentityKey: PublicKeyBytes,
-)
-
 /**
  * Каноничен AAD (spec §6.3). Налага се на ВСЕКИ AEAD encrypt/decrypt; всяка промяна в header, адреси,
  * идентичности, suite, версия или app context чупи тага преди да се върне plaintext.

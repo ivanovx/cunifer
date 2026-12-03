@@ -2,37 +2,6 @@ package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.SecretBytes
 
-/** Ключ за съобщение с номер [number]; [seed] се разгръща през [RatchetKdf.expandMessageKey]. */
-public class ChainMessage(public val number: Long, public val seed: SecretBytes)
-
-/**
- * Резултат от [RatchetChain.advanceTo]. Нищо не е записано в оригиналната верига:
- * извикващият прави commit (chainAfter + skipped -> кеш) САМО след успешен AEAD decrypt,
- * иначе извиква [close] и състоянието остава непроменено (spec §6.4, стъпки 4–5).
- */
-public class ChainAdvance(
-    public val chainAfter: RatchetChain,
-    public val skipped: List<ChainMessage>,
-    public val message: ChainMessage,
-) : AutoCloseable {
-    override fun close() {
-        chainAfter.close()
-        skipped.forEach { it.seed.wipe() }
-        message.seed.wipe()
-    }
-}
-
-/** Резултат от [RatchetChain.skipTo]: веригата след пропускането и ключовете на пропуснатите съобщения. */
-public class ChainSkip(
-    public val chainAfter: RatchetChain,
-    public val skipped: List<ChainMessage>,
-) : AutoCloseable {
-    override fun close() {
-        chainAfter.close()
-        skipped.forEach { it.seed.wipe() }
-    }
-}
-
 /** Симетрична верига (CKs или CKr). [counter] е номерът на СЛЕДВАЩОТО съобщение (Ns / Nr). */
 public class RatchetChain(chainKey: SecretBytes, counter: Long = 0L) : AutoCloseable {
     private var key: SecretBytes = chainKey

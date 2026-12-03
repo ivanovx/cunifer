@@ -7,14 +7,6 @@ import dev.starken.e2ee.crypto.KeyDerivationFunction
 import dev.starken.e2ee.crypto.ProtocolVersion
 import dev.starken.e2ee.crypto.SecretBytes
 
-/** Ключ + nonce за ЕДНО съобщение. Nonce е детерминиран от еднократния message key, затова е уникален. */
-public class MessageKeyMaterial(public val aeadKey: SecretBytes, public val nonce: ByteArray) : AutoCloseable {
-    override fun close() {
-        aeadKey.wipe()
-        nonce.fill(0)
-    }
-}
-
 /** Всички KDF стъпки на Double Ratchet, с отделен domain label за всяка. */
 public class RatchetKdf(
     private val kdf: KeyDerivationFunction,

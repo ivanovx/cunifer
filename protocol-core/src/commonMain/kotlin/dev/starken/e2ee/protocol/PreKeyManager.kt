@@ -3,56 +3,6 @@ package dev.starken.e2ee.protocol
 import dev.starken.e2ee.crypto.CryptoSuite
 
 /**
- * Политика за поддръжка на prekeys.
- *
- * - [signedPreKeyRotationMillis]: на колко време се прави нов signed prekey (по подразбиране 7 дни).
- * - [signedPreKeyRetentionMillis]: докога остарелият signed prekey се пази, за да се дешифрират закъснели първи
- *   съобщения (по подразбиране 30 дни). Трябва да е >= [BundlePolicy.maxSignedPreKeyAgeMillis], иначе инициатор, който
- *   още счита ключа за валиден, би получил [ProtocolError.KeyExpiredOrRotated].
- * - one-time prekeys: когато сървърът е останал с по-малко от [oneTimePreKeyLowWatermark], се качват нови до
- *   [oneTimePreKeyTarget].
- */
-public class PreKeyPolicy(
-    public val signedPreKeyRotationMillis: Long = 7L * 24 * 60 * 60 * 1000,
-    public val signedPreKeyRetentionMillis: Long = 30L * 24 * 60 * 60 * 1000,
-    public val oneTimePreKeyLowWatermark: Int = 20,
-    public val oneTimePreKeyTarget: Int = 100,
-) {
-    init {
-        require(signedPreKeyRotationMillis >= 1) { "rotation interval must be positive" }
-        require(signedPreKeyRetentionMillis >= signedPreKeyRotationMillis) { "retention must not be shorter than rotation" }
-        require(oneTimePreKeyLowWatermark >= 0) { "low watermark must be non-negative" }
-        require(oneTimePreKeyTarget > oneTimePreKeyLowWatermark) { "target must exceed the low watermark" }
-        require(oneTimePreKeyTarget <= PreKeyFactory.MAX_BATCH) { "target must be at most ${PreKeyFactory.MAX_BATCH}" }
-    }
-}
-
-public class OneTimePreKeyUpload(public val id: Int, publicKey: ByteArray) {
-    private val keyBytes: ByteArray = publicKey.copyOf()
-
-    public val publicKey: ByteArray get() = keyBytes.copyOf()
-}
-
-/**
- * Какво да се качи на сървъра след [PreKeyManager.maintain]. Всичко вече е записано ЛОКАЛНО. Ако качването се провали:
- * one-time prekeys се попълват отново при следващото извикване (подай актуалния брой на сървъра), а текущият bundle
- * може да се вземе пак с [PreKeyManager.currentSignedPreKeyBundle] (нов signed prekey не се създава до края на интервала).
- */
-public class PreKeyMaintenance(
-    /** Кодиран [PreKeyBundle] БЕЗ one-time prekey с новия signed prekey; `null` ако signed prekey не е сменян. */
-    signedPreKeyBundle: ByteArray?,
-    public val newOneTimePreKeys: List<OneTimePreKeyUpload>,
-    public val deletedSignedPreKeyIds: List<Int>,
-) {
-    private val bundleBytes: ByteArray? = signedPreKeyBundle?.copyOf()
-
-    public val signedPreKeyBundle: ByteArray? get() = bundleBytes?.copyOf()
-
-    public val isEmpty: Boolean
-        get() = bundleBytes == null && newOneTimePreKeys.isEmpty() && deletedSignedPreKeyIds.isEmpty()
-}
-
-/**
  * Поддържа prekeys на устройството: ротира signed prekey, изтрива остарелите след срока на задържане и попълва
  * one-time prekeys според броя, който реално има сървърът. ID-тата идват от монотонен брояч в [PreKeyStore]
  * ([PreKeyStore.allocateIds]) и никога не се повтарят. Вика се при старт и периодично (напр. на няколко часа);

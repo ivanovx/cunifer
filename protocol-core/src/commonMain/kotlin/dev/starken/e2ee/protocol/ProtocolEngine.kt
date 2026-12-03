@@ -10,12 +10,6 @@ import dev.starken.e2ee.protocol.domain.session.SessionOutcome
 import dev.starken.e2ee.protocol.domain.session.SessionRatchetService
 import dev.starken.e2ee.protocol.domain.session.SkippedEntry
 
-public class EstablishedSession(
-    public val sessionId: String,
-    /** Решението за доверие към идентичността на peer-а (за показване на предупреждение при промяна). */
-    public val trust: TrustDecision,
-)
-
 /**
  * Оркестрира X3DH + Double Ratchet върху стореве. Правила, които държат протокола безопасен:
  *
