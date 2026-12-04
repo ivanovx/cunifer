@@ -17,7 +17,7 @@ kotlin {
     // когато има съответен CryptoSuite провайдер за тях (виж README, Milestone 3).
     jvm {
         compilerOptions {
-            jvmTarget.set(JvmTarget.JVM_17)
+            jvmTarget.set(JvmTarget.JVM_25)
         }
     }
 
