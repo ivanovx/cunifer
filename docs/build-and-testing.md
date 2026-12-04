@@ -82,7 +82,7 @@ The Maven publication command publishes `:backend-java` and the JVM artifacts it
 | `:crypto-core` | Common value types, encoding, constant-time helpers, and KDF behavior |
 | `:crypto-provider-jvm` | JCA primitives, AES-GCM/ChaCha20-Poly1305, and shared crypto-conformance checks |
 | `:crypto-provider-wasm` | libsodium-backed primitives and shared crypto-conformance checks under Wasm/Node |
-| `:protocol-core` | Common protocol behavior plus JVM/Wasm engine tests, bundle validation, ratchet, persistence, devices, and fan-out |
+| `:protocol-core` | Common protocol behavior plus JVM/Wasm engine tests, deterministic parser fuzzing, bundle validation, ratchet, persistence, devices, and fan-out |
 | `:storage-sqldelight` | SQLite adapter and transaction behavior |
 | `:storage-indexeddb` | Browser-only adapter; Wasm/Node compile checks plus IndexedDB/Web Locks browser runtime tests |
 | `:backend-java` | JVM backend helper validation and packet inspection |
@@ -93,7 +93,8 @@ The Maven publication command publishes `:backend-java` and the JVM artifacts it
 
 - JVM and Wasm provider conformance tests check against the vectors included in this repository; they are not formal verification.
 - Wasm tests under Node do not exercise browser IndexedDB or Web Locks; run the opt-in browser task for that coverage.
+- `DecoderFuzzTest` runs deterministic random and mutation inputs against the public wire decoders on JVM and Wasm/Node. This bounded regression corpus is not a long-running coverage-guided fuzzer.
 - Build success does not establish wire compatibility with Signal, production readiness, or resistance to an independent security review.
-- Group sender-key state, media encryption, Android/native providers, parser fuzzing, and external cryptographic review are not part of the current validation set.
+- Group sender-key state, media encryption, Android/native providers, and external cryptographic review are not part of the current validation set.
 
 See [Project architecture](architecture.md), [Cryptography](cryptography.md), [Protocol core](protocol-core.md), and [Persistence](persistence.md) for what each module implements.

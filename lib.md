@@ -48,14 +48,25 @@
 - **Източници:** [Build and testing](docs/build-and-testing.md),
   [Persistence](docs/persistence.md).
 
+### Parser fuzzing
+
+- **Статус:** Добавен е детерминистичен fuzz/regression тест за всички публични
+  wire декодери: валидни V1/V2 фикстури, мутации, truncation, trailing data и
+  1 000 входа с фиксиран seed. Проверява се, че невалидните входове се отхвърлят
+  чрез `ProtocolError`, а при приемане кодирането остава канонично. JVM и
+  Wasm/Node тестовете минаха.
+- **Ограничение:** Детерминистичният corpus е регресионна защита, не
+  coverage-guided или дългосрочен fuzzing процес.
+- **Източници:** [Build and testing](docs/build-and-testing.md),
+  [DecoderFuzzTest](protocol-core/src/commonTest/kotlin/dev/starken/e2ee/protocol/DecoderFuzzTest.kt).
+
 ## Отворени
 
-### Независима проверка и fuzzing
+### Независим криптографски преглед
 
-- **Липса на проверка:** Съществуващите тестове не са независим криптографски
-  одит; parser fuzzing не е част от текущата проверка.
-- **Необходимо:** Независим преглед на протокола и имплементацията и fuzz тестове
-  за публичните декодери преди production употреба.
+- **Оставащ release gate:** Независим външен криптографски преглед на протокола
+  и имплементацията. Вътрешни проверки и тестове не могат да удостоверят този
+  gate или да ги представят като външен одит.
 - **Източници:** [Build and testing](docs/build-and-testing.md),
   [Cryptography](docs/cryptography.md).
 
