@@ -2,6 +2,7 @@ package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.CryptoSuite
 import dev.starken.e2ee.crypto.jvm.JvmCryptoSuite
+import dev.starken.e2ee.crypto.jvm.AeadKind
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -45,7 +46,7 @@ class Party(
 }
 
 class ProtocolEngineTest {
-    private val suite = JvmCryptoSuite.create()
+    private val suite = JvmCryptoSuite.create(AeadKind.AES_256_GCM)
     private val now = 1_800_000_000_000L
 
     private fun party(user: String, device: Int, reg: Int, limits: ProtocolLimits = ProtocolLimits.DEFAULT, identity: IdentityKeyPair? = null) =

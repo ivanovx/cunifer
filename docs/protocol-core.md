@@ -4,7 +4,7 @@
 
 ## Public surface and class model
 
-`ProtocolEngine` is the main application-facing facade. Its core operations are `establishSession`, `encrypt`, `decrypt`, `resetSession`, `acceptIdentityChange`, and `hasSession`. The engine delegates crypto operations to the injected `CryptoSuite` and state operations to store interfaces.
+`ProtocolEngine` is the main application-facing facade. Its core operations are `establishSession`, `encrypt`, `decrypt`, `encryptForOutbox`, `decryptToInbox`, `resetSession`, `acceptIdentityChange`, and `hasSession`. The engine delegates crypto operations to the injected `CryptoSuite` and state operations to store interfaces.
 
 <!-- mermaid-checked: all class identifiers are unique and relationships use valid Mermaid classDiagram syntax -->
 ```mermaid
@@ -20,6 +20,7 @@ classDiagram
     class PreKeyStore
     class SessionStore
     class TransactionalSessionStore
+    class TransactionalDeliverySessionStore
     class SkippedKeyCache
     class SessionRecord
     class SessionState
@@ -48,6 +49,7 @@ classDiagram
     PreKeyMessage *-- WirePacket : contains first encrypted packet
     MessageCipher --> PairwiseContext : constructs authenticated context
     SessionStore <|.. TransactionalSessionStore
+    TransactionalSessionStore <|.. TransactionalDeliverySessionStore
 ```
 
 `SessionRatchetService`, `X3dh`, and the `SkippedEntry`/`ConsumedKey`/`SessionOutcome` transfer models are internal. Public store interfaces and models retain their existing FQCNs for compatibility.
@@ -94,14 +96,19 @@ sequenceDiagram
         alt AEAD authentication fails
             EngineB-->>Relay: Return error without state commit
         else AEAD authentication succeeds
-            EngineB->>StoreB: Commit session and skipped keys
-            EngineB->>StoreB: Consume one-time prekey and record identity
+            EngineB->>StoreB: Atomically commit session skipped keys prekey consumption and identity
             EngineB-->>Relay: Return plaintext to application
         end
     end
 ```
 
-The relay is an application-owned boundary in this diagram; it is not implemented by this repository. When the configured session store implements `TransactionalSessionStore`, the session and skipped-key changes are committed in one storage transaction. Other `SessionStore` implementations use the ordered fallback path documented in [Persistence](persistence.md).
+The relay is an application-owned boundary in this diagram; it is not implemented by this repository. Initial prekey-message acceptance requires `TransactionalInboundSessionStore`; the persistent implementation requires its identity, session, skipped-key, and prekey adapters to share one `BlobStore`. Unsupported persistent adapters fail with `ProtocolError.AtomicStorageRequired`. The in-memory adapter combination is volatile and intended for tests/development.
+
+## Durable message delivery
+
+`encryptForOutbox(peer, messageId, plaintext, appContext)` and `decryptToInbox(from, messageId, packet, appContext)` commit protocol state and the corresponding ciphertext/plaintext together through `TransactionalDeliverySessionStore`. The ID is scoped to the peer and must be 1-256 UTF-8 bytes. The request digest binds both payload and application context. A retry with the same ID and digest returns the pending stored payload without advancing the ratchet; a changed request raises `DeliveryIdConflict`. After acknowledgement, the payload is removed but the tombstone remains until explicitly forgotten, and a retry raises `DeliveryAlreadyAcknowledged`. `loadOutgoing` and `loadIncoming` recover pending deliveries by ID. The application remains responsible for network transport, server acceptance, durable handling of returned plaintext, and per-device fan-out acknowledgements.
+
+The initial prekey delivery path stores the inbox plaintext in the same transaction as the session, skipped keys, one-time prekey consumption, and trusted identity. `PersistentSessionStore` encrypts inbox/outbox payloads and tombstones at rest; delivery payloads are bounded by `ProtocolLimits.maxPacketBytes + 4 KiB` to allow packet framing overhead. The legacy `encrypt` and `decrypt` methods retain their original return behavior and are not coordinated with application-owned delivery state.
 
 ## Message ratchet and authentication behavior
 

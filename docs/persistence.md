@@ -17,7 +17,7 @@ The SQLite file factory applies WAL journaling and `synchronous=FULL`; a separat
 | Module / class | Records owned | Codec / protection | Notes |
 |---|---|---|---|
 | `PersistentIdentityKeyStore` | Local identity, registration ID, remote user identities | `StateCodec` and `AtRestProtector` | Opened independently from `PersistentState`; trust records are keyed by user |
-| `PersistentSessionStore` | Current and archived pairwise sessions, session index | `StateCodec`; session record encrypted at rest | Implements `TransactionalSessionStore` |
+| `PersistentSessionStore` | Current and archived pairwise sessions, session index, durable inbox/outbox payloads and idempotency tombstones | `StateCodec` and versioned delivery codec; sensitive records encrypted at rest | Implements `TransactionalDeliverySessionStore` |
 | `PersistentSkippedKeyCache` | Out-of-order message keys, expiry and eviction metadata | Message-key payload encrypted; expiry/sequence metadata kept in the row header | Shares `SkippedKeyTable` with session commits |
 | `PersistentPreKeyStore` | Signed and one-time private prekeys; prekey ID counters | Prekey records encrypted; monotonically allocated IDs in `meta` | One-time keys are removed only after authenticated session establishment |
 | `PersistentDeviceDirectory` | Device IDs and registration IDs by user | `StateCodec` and `AtRestProtector` | Contains directory metadata, not a remote network client |
@@ -41,6 +41,8 @@ flowchart LR
     Identity["identity namespace"]
     RemoteIdentity["remote_identities namespace"]
     Devices["devices namespace"]
+    Inbox["protocol_inbox namespace"]
+    Outbox["protocol_outbox namespace"]
     Meta["meta namespace"]
     BlobStoreNode["BlobStore transaction"]
     Protector["AtRestProtector"]
@@ -51,6 +53,8 @@ flowchart LR
     State -->|"exposes"| Signed
     State -->|"exposes"| OneTime
     State -->|"exposes"| Devices
+    Sessions -->|"owns"| Inbox
+    Sessions -->|"owns"| Outbox
     IdentityStore -->|"owns"| Identity
     IdentityStore -->|"owns"| RemoteIdentity
     Sessions -->|"stored through"| BlobStoreNode
@@ -61,6 +65,8 @@ flowchart LR
     Identity -->|"stored through"| BlobStoreNode
     RemoteIdentity -->|"stored through"| BlobStoreNode
     Devices -->|"stored through"| BlobStoreNode
+    Inbox -->|"stored through"| BlobStoreNode
+    Outbox -->|"stored through"| BlobStoreNode
     Meta -->|"stored through"| BlobStoreNode
     Sessions -->|"sensitive payload encrypted by"| Protector
     Skipped -->|"message key encrypted by"| Protector
@@ -69,6 +75,8 @@ flowchart LR
     Identity -->|"identity record encrypted by"| Protector
     RemoteIdentity -->|"identity record encrypted by"| Protector
     Devices -->|"device record encrypted by"| Protector
+    Inbox -->|"delivery payload encrypted by"| Protector
+    Outbox -->|"delivery payload encrypted by"| Protector
 ```
 
 `PersistentState` exposes sessions, skipped keys, prekeys, and devices. `PersistentIdentityKeyStore.open()` is separate because it creates or loads the local account identity and must be explicitly configured by the application.
@@ -119,7 +127,7 @@ classDiagram
 
 ## Key-value schema and record formats
 
-The SQLDelight schema is one row per `(tbl, k)` pair with a binary value. IndexedDB uses one object store and a composite string key formed from `table/key`. The logical namespaces are `sessions`, `session_index`, `skipped`, `signed_prekeys`, `onetime_prekeys`, `identity`, `remote_identities`, `devices`, and `meta`.
+The SQLDelight schema is one row per `(tbl, k)` pair with a binary value. IndexedDB uses one object store and a composite string key formed from `table/key`. The logical namespaces are `sessions`, `session_index`, `skipped`, `signed_prekeys`, `onetime_prekeys`, `identity`, `remote_identities`, `devices`, `protocol_inbox`, `protocol_outbox`, and `meta`.
 
 `StateCodec` writes version-1 big-endian binary records. It covers session records and archived states, prekey records, local and remote identities, and device lists. Decoders enforce bounds and full consumption; unknown versions, malformed lengths, and trailing data become `ProtocolError.StorageError`. The exact encoding is a persistence compatibility contract.
 
@@ -141,7 +149,11 @@ The context is authenticated as AAD, preventing a valid encrypted value from bei
 
 `CachingBlobStore` loads the backend into an in-memory cache. Each transaction executes synchronously against an overlay while holding a mutex. It commits the overlay's changes to the backend once, then applies them to memory only after the backend commit succeeds; failures leave the cache unchanged.
 
-`PersistentSessionStore` implements `TransactionalSessionStore`, so its `commit` writes session state and skipped-key puts/removals in one `BlobStore` transaction. When an application supplies a non-transactional `SessionStore`, `ProtocolEngine` falls back to skipped-key puts, skipped-key removals, then session save. That fallback is ordered but is not a single atomic transaction.
+`PersistentSessionStore` commits ordinary session and skipped-key changes in one `BlobStore` transaction. Its initial-handshake path also commits the session, skipped keys, one-time prekey consumption, and remote identity together, but only when `PersistentPreKeyStore` and `PersistentIdentityKeyStore` use the exact same `BlobStore` instance. Custom persistent adapters must implement `TransactionalInboundSessionStore`; `ProtocolEngine` rejects unsupported combinations with `ProtocolError.AtomicStorageRequired` and never uses an ordered partial-write fallback. The built-in in-memory combination is permitted only as volatile test/development storage; it is not crash-durable.
+
+`encryptForOutbox` atomically commits the advanced session and encrypted payload; `decryptToInbox` atomically commits the receive state and plaintext, including on the initial prekey message. Both use a peer-scoped application message ID and a SHA-512 digest binding the payload and application context. Repeating an ID with the same request returns the pending stored payload without another ratchet advance; a different request conflicts. Acknowledgement clears the payload while retaining the digest tombstone until the application explicitly forgets it. Inbox/outbox payloads and digests are encrypted at rest and bounded by `ProtocolLimits.maxPacketBytes + 4 KiB` to allow for packet framing. The ordinary `encrypt`/`decrypt` methods do not provide this app-delivery transaction.
+
+`PersistentPreKeyStore` commits a generated one-time private prekey and its public upload record in the same transaction. The upload record is retained across restarts until the application explicitly acknowledges the server's acceptance; acknowledgement removes only the upload record, never the private prekey.
 
 The skipped-key cache is bounded by `maxCachedSkippedKeys` and `skippedKeyTtlMillis`. TTL uses the application's wall clock so that it survives process restarts. Expired entries are removed during access or cache updates; oldest entries are evicted when the configured capacity is exceeded.
 

@@ -1,172 +1,122 @@
 # Задачи за библиотеката `starken-e2ee`
 
-Този файл описва установени липси и проблеми, открити при интеграцията с Telex.
-Изпращането от браузъра остава блокирано до изпълнение на изискванията за
-протокола и проверката му.
+Този файл проследява установените интеграционни проблеми и оставащите release
+изисквания. Независимият криптографски одит е умишлено отложен до приключване на
+интеграцията и не е част от изпълнената работа.
 
 ## Изпълнени
 
 ### JVM тест за backend ML-KEM bundle
 
-- **Проблем:** Тестът за подписан еднократен ML-KEM prekey беше вложен в друг
-  тест и не се изпълняваше като самостоятелен тест.
-- **Статус:** Преместен е като отделен тест; JVM backend тестовете минават.
+- **Статус:** Тестът за подписан еднократен ML-KEM prekey е самостоятелен и се
+  изпълнява от JVM test runner-а.
+- **Проверка:** `:backend-java:jvmTest`.
 - **Източник:** [BackendApiTest](backend-java/src/jvmTest/kotlin/dev/starken/e2ee/backend/BackendApiTest.kt).
 
 ### Maven публикация за Java услугата
 
-- **Статус:** Завършено. Maven публикациите включват JVM артефактите на
-  `backend-java` и транзитивните модули; общата команда публикува всички в
-  Maven Local.
-- **Проверка:** Успешна локална публикация и Maven resolution с транзитивни
-  зависимости.
+- **Статус:** JVM артефактите на `backend-java` и транзитивните модули се
+  публикуват в Maven Local.
 - **Източници:** [backend-java build](backend-java/build.gradle.kts),
   [Gradle build](build.gradle.kts), [Java backend](docs/backend-java.md).
 
 ### ML-KEM и PQXDH-style установяване на сесия
 
-- **Статус:** Имплементирано. Добавени са общият ML-KEM-768 API, JVM/Wasm
-  провайдърите, V2 хибридно X3DH+ML-KEM установяване, подписани еднократни KEM
-  prekey-и, защитено съхранение и backend bundle validation/assembly.
-- **Проверка:** FIPS 203 key-generation KAT и общ детерминистичен ML-KEM
-  interoperability vector; protocol handshake, tampering и prekey lifecycle
-  тестове минават на JVM и Wasm/Node.
-- **Release gate:** Независим криптографски преглед трябва да мине преди
-  production употреба.
+- **Статус:** Имплементирани са общият ML-KEM-768 API, JVM/Wasm провайдърите,
+  V2 хибридно X3DH+ML-KEM установяване, подписани еднократни KEM prekey-и и
+  backend bundle validation/assembly.
+- **Проверки:** FIPS 203 key-generation KAT, interoperability vector и
+  протоколни handshake/prekey тестове.
 - **Източници:** [Cryptography](docs/cryptography.md),
-  [Protocol core](docs/protocol-core.md), [план на клиента](../../../.github/specs/web-client/plan.md).
+  [Protocol core](docs/protocol-core.md).
 
-### Затваряне на IndexedDB store
+### Затваряне на IndexedDB store и browser runtime
 
-- **Статус:** Завършено. `openBrowserBlobStore()` връща `BrowserBlobStore` с
-  suspending `close()`. Затварянето изчаква активните транзакции и потвърденото
-  освобождаване на Web Lock-а; cleanup при отмяна и грешка при отваряне също
-  освобождава ресурсите.
-- **Източници:** [IndexedDbBlobBackend.kt](storage-indexeddb/src/wasmJsMain/kotlin/dev/starken/e2ee/storage/idb/IndexedDbBlobBackend.kt),
+- **Статус:** `openBrowserBlobStore()` връща store с suspending `close()`;
+  затварянето изчаква активните транзакции и освобождава Web Lock-а. Browser
+  runtime тестовете покриват persistence, rollback, конкурентен writer и
+  освобождаване на lock.
+- **Източници:** [IndexedDbBlobBackend](storage-indexeddb/src/wasmJsMain/kotlin/dev/starken/e2ee/storage/idb/IndexedDbBlobBackend.kt),
   [Build and testing](docs/build-and-testing.md).
 
-### Браузърни тестове за IndexedDB и Web Locks
+### Изричен избор на криптографски suite
 
-- **Статус:** Завършено. Браузърни runtime тестове за запис/повторно отваряне,
-  rollback на неуспешна транзакция, блокиране на втори писател и освобождаване на
-  заключването при затваряне минаха в ChromeHeadless. И Node/Wasm тестът също
-  мина с `:storage-indexeddb:wasmJsNodeTest`. Браузърният тест се пуска с
-  `.\gradlew.bat :storage-indexeddb:wasmJsBrowserTest '-Pe2ee.wasm.browserTests=true'`.
-- **Източници:** [Build and testing](docs/build-and-testing.md),
-  [Persistence](docs/persistence.md).
-
-### Parser fuzzing
-
-- **Статус:** Добавен е детерминистичен fuzz/regression тест за всички публични
-  wire декодери: валидни V1/V2 фикстури, мутации, truncation, trailing data и
-  1 000 входа с фиксиран seed. Проверява се, че невалидните входове се отхвърлят
-  чрез `ProtocolError`, а при приемане кодирането остава канонично. JVM и
-  Wasm/Node тестовете минаха.
-- **Ограничение:** Детерминистичният corpus е регресионна защита, не
-  coverage-guided или дългосрочен fuzzing процес.
-- **Източници:** [Build and testing](docs/build-and-testing.md),
-  [DecoderFuzzTest](protocol-core/src/commonTest/kotlin/dev/starken/e2ee/protocol/DecoderFuzzTest.kt).
-
-## Отворени
-
-Следните проблеми са установени при интеграцията или чрез преглед на кода;
-списъкът не е пълен одит на библиотеката.
-
-### Неатомарно приемане на първоначално съобщение
-
-- **Проблем:** При `acceptNewSession()` сесията и пропуснатите ключове се
-  записват преди консумирането на еднократните prekey-и и записването на
-  идентичността. Това са отделни операции, включително при `PersistentState`.
-  При срив или грешка между тях може да остане частично записано състояние,
-  без plaintext-ът да е върнат на приложението.
-- **Нужно:** Транзакционен commit на сесията, пропуснатите ключове, консумирането
-  на prekey-ите и доверието; изрично дефинирана обработка за стореве, които не
-  поддържат такава транзакция. Да се добавят тестове с отказ на всяка стъпка,
-  рестарт и повторна доставка.
-- **Източници:** [ProtocolEngine](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/ProtocolEngine.kt),
-  [PersistentSessionStore](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/storage/PersistentSessionStore.kt),
-  [PersistentPreKeyStore](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/storage/PersistentPreKeyStore.kt).
-
-### Едновременно първо доверяване към устройства на един потребител
-
-- **Риск, установен по кода:** Доверието е по потребител, но заключването на
-  сесиите е по устройство. При паралелно първо установяване с различни ключове
-  за устройства на един потребител две проверки могат да видят `FIRST_USE`;
-  последващите записи на идентичност не са условни и могат да се презапишат.
-- **Нужно:** Атомарно проверяване и записване на първата идентичност за
-  потребителя, включително при паралелни входящи и изходящи handshake-и.
-  Да се добавят конкурентни тестове за различни и еднакви идентичности.
-- **Източници:** [PreKeyBundleValidator](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/PreKeyBundleValidator.kt),
-  [ProtocolEngine](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/ProtocolEngine.kt),
-  [PersistentIdentityKeyStore](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/storage/PersistentIdentityKeyStore.kt).
+- **Статус:** `JvmCryptoSuite.create()` изисква изричен `AeadKind`; няма
+  подразбиращ се JVM suite, различен от Wasm. Документацията описва избора и
+  interoperability изискването.
+- **Източници:** [JvmCryptoSuite](crypto-provider-jvm/src/jvmMain/kotlin/dev/starken/e2ee/crypto/jvm/JvmCryptoSuite.kt),
+  [Cryptography](docs/cryptography.md), [Client integration](docs/client-integration.md).
 
 ### Възстановяване на незавършено публикуване на prekeys
 
-- **Проблем:** `PreKeyManager.maintain()` записва частните еднократни ключове
-  преди да върне публичния материал за качване. Ако клиентът прекъсне преди
-  да запази или качи резултата, `PreKeyStore` няма API за изброяване на тези
-  ключове и възстановяване на заявката. Следващо попълване създава нови ключове,
-  докато неизползваните локални записи остават.
-- **Нужно:** Надежден lifecycle за генериране, трайно запазване на заявката,
-  повторно качване и безопасно почистване, без да се премахват ключове, които
-  сървърът може вече да е предоставил на друг клиент.
+- **Статус:** Еднократните classical и ML-KEM ключове се записват атомарно с
+  трайни pending upload записи. Те се връщат отново след рестарт, докато
+  приложението не потвърди приемането им от сървъра; потвърждението не изтрива
+  private prekey.
+- **Проверка:** JVM/common тестове покриват повторен опит, рестарт и
+  acknowledgement.
 - **Източници:** [PreKeyManager](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/PreKeyManager.kt),
-  [PreKeyStore](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/PreKeyStore.kt).
+  [PreKeyStore](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/PreKeyStore.kt),
+  [Client integration](docs/client-integration.md).
+
+### Атомарно доверие и приемане на първоначално съобщение
+
+- **Статус:** Persistent commit записва сесията, skipped keys, консумирането на
+  еднократните prekey-и и новата remote identity в една транзакция. Първото
+  доверие към identity се проверява и записва атомарно, включително при
+  конкурентни handshake-и.
+- **Storage договор:** Persistent адаптерите трябва да споделят същия
+  `BlobStore` екземпляр и обща транзакция. Неподдържаните persistent комбинации
+  отказват fail-closed; само вградените in-memory стореве позволяват volatile
+  development/test път.
+- **Проверки:** Тестове покриват конкурентно първо доверие, rollback при storage
+  failure, повторна доставка и различни BlobStore екземпляри.
+- **Източници:** [ProtocolEngine](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/ProtocolEngine.kt),
+  [PersistentSessionStore](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/storage/PersistentSessionStore.kt),
+  [Persistence](docs/persistence.md).
 
 ### Трайно изпращане и получаване
 
-- **Ограничение:** `encrypt()` записва напредналата сесия преди да върне
-  ciphertext-а, а при успешно `decrypt()` състоянието се записва преди
-  plaintext-ът да бъде върнат. Публичният API не предлага обща транзакция с
-  outbox или inbox на приложението. При прекъсване в този интервал приложението
-  може да загуби резултата; повторното криптиране създава ново ratchet състояние.
-- **Нужно:** Да се проектира и тества интерфейс за атомарно запазване на
-  протоколното състояние и резултата за доставка, с ясна обработка на
-  дублиране, повторен опит, отказ на storage и частичен fan-out. Мрежовата
-  доставка и идентификаторите на съобщения остават отговорност на приложението.
+- **Статус:** Добавени са `encryptForOutbox` и `decryptToInbox`, peer-scoped
+  message ID, digest, обвързан с payload и `appContext`, идемпотентни повторни
+  опити, acknowledgement и изрично изтриване на tombstone. Persistent
+  реализацията записва ratchet state и ciphertext/plaintext в една транзакция,
+  включително при първоначален prekey handshake; payload-ите са криптирани при
+  съхранение.
+- **Граници:** Мрежовото изпращане, server acceptance и app-level трайното
+  обработване остават отговорност на клиента. При fan-out acknowledgement и
+  retry се управляват независимо за всеки peer.
+- **Проверки:** Тестове покриват еднакъв retry, различен payload/context,
+  acknowledgement/tombstone, рестарт, initial-prekey доставка и rollback.
 - **Източници:** [ProtocolEngine](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/ProtocolEngine.kt),
-  [FanOutExecutor](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/FanOutExecutor.kt),
+  [TransactionalDeliverySessionStore](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/TransactionalDeliverySessionStore.kt),
   [Client integration](docs/client-integration.md).
 
-### Нетранзакционни адаптери за сесии
+### Parser fuzzing и runtime validation
 
-- **Ограничение:** Ако подаденият `SessionStore` не е
-  `TransactionalSessionStore`, библиотеката записва пропуснатите ключове и
-  сесията последователно, а не в една транзакция. Прекъсване или storage грешка
-  между операциите може да остави частичен резултат. Вградените persistent
-  сесии използват транзакционния път.
-- **Нужно:** Да се дефинира безопасен договор за custom сторевете и да се
-  проверят отказите между отделните записи; да се прецени изискване за
-  транзакционен стор вместо неатомарния fallback.
-- **Източници:** [ProtocolEngine](protocol-core/src/commonMain/kotlin/dev/starken/e2ee/protocol/ProtocolEngine.kt),
-  [Persistence](docs/persistence.md).
+- **Статус:** Детерминистичният parser regression corpus остава за бързи
+  JVM/Wasm проверки. Добавен е Jazzer coverage-guided fuzz тест с валидни V1/V2
+  seed-ове и GitHub Actions workflow за JVM/browser runtime тестове и
+  планиран fuzz run.
+- **Проверки:** Jazzer regression test мина; browser и Wasm/Node runtime тестове
+  са изпълнявани. CI workflow-ът е конфигуриран, но това само по себе си не
+  твърди, че remote workflow вече е изпълнен.
+- **Граница:** Нито fuzz тестовете, нито runtime suite заменят независим одит.
+- **Източници:** [CoverageGuidedDecoderFuzzTest](protocol-core/src/jvmTest/kotlin/dev/starken/e2ee/protocol/CoverageGuidedDecoderFuzzTest.kt),
+  [Validation workflow](.github/workflows/validation.yml),
+  [Build and testing](docs/build-and-testing.md).
 
-### Различни подразбиращи се криптографски suite-и
+## Отложено
 
-- **Проблем при интеграция:** `JvmCryptoSuite.create()` по подразбиране избира
-  suite 1, а Wasm provider-ът използва suite 2. Те не се договарят автоматично,
-  затова потребител на JVM API трябва изрично да избере
-  `AeadKind.CHACHA20_POLY1305` за съвместимост с браузъра.
-- **Нужно:** Да се прецени общ безопасен default или изрична конфигурация без
-  двусмислен default, с JVM/Wasm interoperability тест за избрания договор.
-- **Източник:** [Cryptography](docs/cryptography.md#suite-selection-and-interoperability).
+### Независим криптографски одит
 
-### По-широко fuzz и browser runtime покритие
-
-- **Ограничение:** Наличният parser fuzz тест е ограничен детерминистичен
-  corpus, а browser runtime тестовете за IndexedDB и Web Locks са opt-in.
-  Node/Wasm тестовете не заместват изпълнение в браузър.
-- **Нужно:** Coverage-guided и продължителен fuzzing на декодерите и редовно
-  изпълнение на browser runtime тестовете; резултатите не заместват външен одит.
-- **Източник:** [Build and testing](docs/build-and-testing.md#validation-boundaries).
-
-### Независим криптографски преглед
-
-- **Планиран етап:** След първите интеграционни тестове и преди production
-  употреба е необходим независим външен криптографски преглед на протокола и
-  имплементацията. Вътрешните проверки и тестове не заместват външния одит.
-- **Източници:** [Build and testing](docs/build-and-testing.md),
-  [Cryptography](docs/cryptography.md).
+- **Статус:** Съзнателно отложен до приключване на интеграционната фаза и преди
+  production употреба. Това е външен release gate, а не промяна, която може да
+  бъде удостоверена с вътрешни тестове.
+- **Обхват:** Независим преглед на протокола и имплементацията; не е извършен
+  или заявен в тази работа.
+- **Източници:** [Cryptography](docs/cryptography.md),
+  [Build and testing](docs/build-and-testing.md).
 
 ## Граници, които не са дефекти на библиотеката
 

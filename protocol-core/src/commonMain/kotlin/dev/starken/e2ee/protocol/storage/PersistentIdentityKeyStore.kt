@@ -36,12 +36,23 @@ public class PersistentIdentityKeyStore private constructor(
     override suspend fun recordIdentity(userId: String, identity: IdentityPublicKeys) {
         require(userId != localAddress.userId) { "own account identity cannot be overwritten" }
         blobs.transaction { tx ->
-            val key = StoreKeys.user(userId)
-            tx.put(
-                Tables.REMOTE_IDENTITIES,
-                key,
-                protector.sealTo(Tables.REMOTE_IDENTITIES, key, StateCodec.encodeRemoteIdentity(identity)),
-            )
+            recordIdentity(tx, userId, identity)
+        }
+    }
+
+    override suspend fun recordIdentityIfAccepted(
+        userId: String,
+        identity: IdentityPublicKeys,
+        allowChangedIdentity: Boolean,
+    ): TrustDecision {
+        require(userId != localAddress.userId) { "own account identity cannot be overwritten" }
+        return blobs.transaction { tx ->
+            val decision = evaluateTrust(tx, userId, identity)
+            if (decision == TrustDecision.UNTRUSTED_CHANGED_KEY && !allowChangedIdentity) {
+                throw ProtocolError.UntrustedIdentity()
+            }
+            if (decision != TrustDecision.TRUSTED) recordIdentity(tx, userId, identity)
+            decision
         }
     }
 
@@ -50,9 +61,51 @@ public class PersistentIdentityKeyStore private constructor(
         return blobs.transaction { tx ->
             val key = StoreKeys.user(userId)
             tx.get(Tables.REMOTE_IDENTITIES, key)?.let { sealed ->
-                StateCodec.decodeRemoteIdentity(protector.openFrom(Tables.REMOTE_IDENTITIES, key, sealed))
+                val plaintext = protector.openFrom(Tables.REMOTE_IDENTITIES, key, sealed)
+                try {
+                    StateCodec.decodeRemoteIdentity(plaintext)
+                } finally {
+                    plaintext.fill(0)
+                }
             }
         }
+    }
+
+    internal fun belongsTo(store: BlobStore): Boolean = blobs === store
+
+    internal fun evaluateTrust(
+        tx: BlobTransaction,
+        userId: String,
+        remoteIdentity: IdentityPublicKeys,
+    ): TrustDecision {
+        val known = if (userId == localAddress.userId) {
+            identity.publicKeys
+        } else {
+            val key = StoreKeys.user(userId)
+            tx.get(Tables.REMOTE_IDENTITIES, key)?.let { sealed ->
+                val plaintext = protector.openFrom(Tables.REMOTE_IDENTITIES, key, sealed)
+                try {
+                    StateCodec.decodeRemoteIdentity(plaintext)
+                } finally {
+                    plaintext.fill(0)
+                }
+            }
+        }
+        return when {
+            known == null -> TrustDecision.FIRST_USE
+            known == remoteIdentity -> TrustDecision.TRUSTED
+            else -> TrustDecision.UNTRUSTED_CHANGED_KEY
+        }
+    }
+
+    internal fun recordIdentity(tx: BlobTransaction, userId: String, remoteIdentity: IdentityPublicKeys) {
+        require(userId != localAddress.userId) { "own account identity cannot be overwritten" }
+        val key = StoreKeys.user(userId)
+        tx.put(
+            Tables.REMOTE_IDENTITIES,
+            key,
+            protector.sealTo(Tables.REMOTE_IDENTITIES, key, StateCodec.encodeRemoteIdentity(remoteIdentity)),
+        )
     }
 
     override fun close(): Unit = identity.close()

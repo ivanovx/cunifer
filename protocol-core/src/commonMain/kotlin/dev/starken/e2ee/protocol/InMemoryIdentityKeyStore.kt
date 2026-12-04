@@ -36,6 +36,27 @@ public class InMemoryIdentityKeyStore(
         mutex.withLock { remote[userId] = identity }
     }
 
+    override suspend fun recordIdentityIfAccepted(
+        userId: String,
+        identity: IdentityPublicKeys,
+        allowChangedIdentity: Boolean,
+    ): TrustDecision {
+        require(userId != localAddress.userId) { "own account identity cannot be overwritten" }
+        return mutex.withLock {
+            val known = remote[userId]
+            val decision = when {
+                known == null -> TrustDecision.FIRST_USE
+                known == identity -> TrustDecision.TRUSTED
+                else -> TrustDecision.UNTRUSTED_CHANGED_KEY
+            }
+            if (decision == TrustDecision.UNTRUSTED_CHANGED_KEY && !allowChangedIdentity) {
+                throw ProtocolError.UntrustedIdentity()
+            }
+            if (decision != TrustDecision.TRUSTED) remote[userId] = identity
+            decision
+        }
+    }
+
     override suspend fun getRemoteIdentity(userId: String): IdentityPublicKeys? =
         mutex.withLock { knownIdentity(userId) }
 

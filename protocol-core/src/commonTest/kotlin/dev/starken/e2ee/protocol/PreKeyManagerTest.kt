@@ -48,6 +48,7 @@ class PreKeyManagerTest {
     fun nothingHappensWhileEverythingIsFresh() = runTest {
         val (manager, _, _) = fixture()
         manager.maintain(0)
+        manager.acknowledgePublishedOneTimePreKeys(classicalIds = (1..100).toSet())
         clock += day
         assertTrue(manager.maintain(serverOneTimePreKeyCount = 100).isEmpty)
         assertTrue(manager.maintain(serverOneTimePreKeyCount = 20).isEmpty) // на водния знак, не под него
@@ -57,6 +58,7 @@ class PreKeyManagerTest {
     fun oneTimePreKeysAreReplenishedOnlyBelowTheWatermarkUpToTheTarget() = runTest {
         val (manager, store, _) = fixture()
         manager.maintain(0)
+        manager.acknowledgePublishedOneTimePreKeys(classicalIds = (1..100).toSet())
         val result = manager.maintain(serverOneTimePreKeyCount = 19)
         assertEquals(81, result.newOneTimePreKeys.size) // 100 - 19
         assertEquals(101, result.newOneTimePreKeys.first().id)
@@ -69,6 +71,7 @@ class PreKeyManagerTest {
         val (manager, store, _) = fixture()
         manager.maintain(0)
         for (id in 1..100) store.consumeOneTimePreKey(id)
+        manager.acknowledgePublishedOneTimePreKeys(classicalIds = (1..100).toSet())
         val result = manager.maintain(serverOneTimePreKeyCount = 0)
         assertEquals(101, result.newOneTimePreKeys.first().id)
         assertEquals(200, result.newOneTimePreKeys.last().id)
@@ -158,6 +161,59 @@ class PreKeyManagerTest {
         assertEquals(11, second.allocateIds(PreKeyKind.ONE_TIME, 5))
         assertEquals(2, second.allocateIds(PreKeyKind.SIGNED, 1))
         assertEquals(16, second.allocateIds(PreKeyKind.ONE_TIME, 1))
+    }
+
+    @Test
+    fun pendingUploadRecordsSurviveRestartAndAcknowledgementKeepsPrivateKeys() = runTest {
+        val suite = testCryptoSuite()
+        val address = PeerAddress("bob", 2)
+        val protector = AeadAtRestProtector(suite, AeadAtRestProtector.generateMasterKey(suite))
+        val backend = FakeBlobBackend()
+        val policy = PreKeyPolicy(oneTimePreKeyLowWatermark = 2, oneTimePreKeyTarget = 4)
+        val firstStore = PersistentState(CachingBlobStore.open(backend), protector) { clock }.preKeys
+        val firstManager = PreKeyManager(
+            suite,
+            InMemoryIdentityKeyStore(address, IdentityKeyPair.generate(suite), 22),
+            firstStore,
+            policy,
+        ) { clock }
+
+        val first = firstManager.maintain(serverOneTimePreKeyCount = 0, serverOneTimeMlKemPreKeyCount = 0)
+        assertEquals((1..4).toList(), first.newOneTimePreKeys.map { it.id })
+        assertEquals((1..4).toList(), first.newOneTimeMlKemPreKeys.map { it.id })
+
+        val restartedStore = PersistentState(CachingBlobStore.open(backend), protector) { clock }.preKeys
+        val restartedManager = PreKeyManager(
+            suite,
+            InMemoryIdentityKeyStore(address, IdentityKeyPair.generate(suite), 22),
+            restartedStore,
+            policy,
+        ) { clock }
+        val retried = restartedManager.maintain(serverOneTimePreKeyCount = 0, serverOneTimeMlKemPreKeyCount = 0)
+        assertEquals(first.newOneTimePreKeys.map { it.id }, retried.newOneTimePreKeys.map { it.id })
+        assertEquals(
+            first.newOneTimePreKeys.map { it.publicKey.toHexString() },
+            retried.newOneTimePreKeys.map { it.publicKey.toHexString() },
+        )
+        assertEquals(
+            first.newOneTimeMlKemPreKeys.map { it.publicKey.copyBytes().toHexString() },
+            retried.newOneTimeMlKemPreKeys.map { it.publicKey.copyBytes().toHexString() },
+        )
+        assertEquals(
+            first.newOneTimeMlKemPreKeys.map { it.signature.toHexString() },
+            retried.newOneTimeMlKemPreKeys.map { it.signature.toHexString() },
+        )
+        assertEquals(4, restartedStore.oneTimePreKeyCount())
+        assertEquals(4, restartedStore.oneTimeMlKemPreKeyCount())
+
+        restartedManager.acknowledgePublishedOneTimePreKeys(
+            classicalIds = retried.newOneTimePreKeys.map { it.id }.toSet(),
+            mlKemIds = retried.newOneTimeMlKemPreKeys.map { it.id }.toSet(),
+        )
+        assertTrue(restartedStore.listPendingOneTimePreKeyUploads().isEmpty())
+        assertTrue(restartedStore.listPendingOneTimeMlKemPreKeyUploads().isEmpty())
+        assertEquals(4, restartedStore.oneTimePreKeyCount())
+        assertEquals(4, restartedStore.oneTimeMlKemPreKeyCount())
     }
 
     @Test

@@ -15,6 +15,7 @@ kotlin {
         }
         jvmTest.dependencies {
             implementation(project(":crypto-provider-jvm"))
+            implementation(libs.jazzer.junit)
         }
     }
 }

@@ -10,6 +10,8 @@ public class InMemoryPreKeyStore : PreKeyStore {
     private val signed = HashMap<Int, SignedPreKeyRecord>()
     private val oneTime = HashMap<Int, OneTimePreKeyRecord>()
     private val oneTimeMlKem = HashMap<Int, OneTimeMlKemPreKeyRecord>()
+    private val pendingOneTimeUploads = HashMap<Int, OneTimePreKeyUpload>()
+    private val pendingMlKemUploads = HashMap<Int, OneTimeMlKemPreKeyUpload>()
     private val nextIds = HashMap<PreKeyKind, Int>()
 
     override suspend fun storeSignedPreKey(record: SignedPreKeyRecord) {
@@ -21,6 +23,31 @@ public class InMemoryPreKeyStore : PreKeyStore {
 
     override suspend fun storeOneTimePreKeys(records: List<OneTimePreKeyRecord>) {
         mutex.withLock { records.forEach { oneTime.put(it.id, copyOf(it))?.close() } }
+    }
+
+    override suspend fun storeOneTimePreKeysForUpload(records: List<OneTimePreKeyRecord>) {
+        require(records.size == records.map { it.id }.toSet().size && records.all { it.id >= 0 }) {
+            "prekey upload IDs must be unique and non-negative"
+        }
+        mutex.withLock {
+            records.forEach {
+                oneTime.put(it.id, copyOf(it))?.close()
+                pendingOneTimeUploads[it.id] = OneTimePreKeyUpload(it.id, it.keyPair.publicKey.copyBytes())
+            }
+        }
+    }
+
+    override suspend fun listPendingOneTimePreKeyUploads(): List<OneTimePreKeyUpload> =
+        mutex.withLock { pendingOneTimeUploads.values.sortedBy { it.id } }
+
+    override suspend fun listPendingOneTimeMlKemPreKeyUploads(): List<OneTimeMlKemPreKeyUpload> =
+        mutex.withLock { pendingMlKemUploads.values.sortedBy { it.id } }
+
+    override suspend fun acknowledgeOneTimePreKeyUploads(classicalIds: Set<Int>, mlKemIds: Set<Int>) {
+        mutex.withLock {
+            classicalIds.forEach { pendingOneTimeUploads.remove(it) }
+            mlKemIds.forEach { pendingMlKemUploads.remove(it) }
+        }
     }
 
     override suspend fun loadOneTimePreKey(keyId: Int): OneTimePreKeyRecord? =
@@ -37,6 +64,22 @@ public class InMemoryPreKeyStore : PreKeyStore {
 
     override suspend fun storeOneTimeMlKemPreKeys(records: List<OneTimeMlKemPreKeyRecord>) {
         mutex.withLock { records.forEach { oneTimeMlKem.put(it.id, copyOf(it))?.close() } }
+    }
+
+    override suspend fun storeOneTimeMlKemPreKeysForUpload(
+        records: List<OneTimeMlKemPreKeyRecord>,
+        uploads: List<OneTimeMlKemPreKeyUpload>,
+    ) {
+        require(records.size == records.map { it.id }.toSet().size && records.all { it.id >= 0 })
+        require(uploads.all { it.id >= 0 })
+        require(uploads.size == uploads.map { it.id }.toSet().size)
+        require(records.map { it.id }.toSet() == uploads.map { it.id }.toSet()) {
+            "each ML-KEM key must have exactly one upload record"
+        }
+        mutex.withLock {
+            records.forEach { oneTimeMlKem.put(it.id, copyOf(it))?.close() }
+            uploads.forEach { pendingMlKemUploads[it.id] = it }
+        }
     }
 
     override suspend fun loadOneTimeMlKemPreKey(keyId: Int): OneTimeMlKemPreKeyRecord? =

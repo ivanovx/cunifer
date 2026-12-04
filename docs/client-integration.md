@@ -32,13 +32,15 @@ val preKeyManager = PreKeyManager(suite, identities, state.preKeys, nowMillis = 
 val fanOutPlanner = FanOutPlanner(identities, state.devices, state.sessions)
 ```
 
-Use suite 2 (`AeadKind.CHACHA20_POLY1305`) when communicating with the default Wasm provider. `JvmCryptoSuite.create()` without an argument selects suite 1 (AES-256-GCM). See [Cryptography](cryptography.md#suite-selection-and-interoperability).
+Use the same `BlobStore` instance for `PersistentIdentityKeyStore.open` and `PersistentState`. The persistent engine's initial-message commit verifies this shared transaction boundary and fails closed if the stores do not share it.
+
+Choose the same suite explicitly on every communicating device. Use suite 2 (`AeadKind.CHACHA20_POLY1305`) with the default Wasm provider. `JvmCryptoSuite.create` requires an explicit `AeadKind`; there is no cross-platform default. See [Cryptography](cryptography.md#suite-selection-and-interoperability).
 
 For browser applications, initialize `SodiumCryptoSuite.create()` once, then use `openBrowserBlobStore(name)` and the same protocol composition. Keep the returned `BrowserBlobStore` open for the lifetime of the client and call its suspending `close()` during logout or shutdown; this waits for active transactions and releases the Web Lock. The default browser factory requires a Web Lock and fails rather than sharing a writer across tabs.
 
 ## Publish and maintain prekeys
 
-On initial setup and periodically, query the server for the authoritative remaining classical one-time-prekey count and call `PreKeyManager.maintain(count)`. To publish post-quantum prekeys, also pass the server's one-time ML-KEM count. The method stores newly generated private keys locally before returning public upload material.
+On initial setup and periodically, query the server for the authoritative remaining classical one-time-prekey count and call `PreKeyManager.maintain(count)`. To publish post-quantum prekeys, also pass the server's one-time ML-KEM count. New private keys and their public upload records are stored atomically before they are returned. Unacknowledged upload records survive restarts and are returned again with the same IDs and bytes.
 
 ```kotlin
 val maintenance = preKeyManager.maintain(
@@ -52,9 +54,13 @@ if (maintenance.newOneTimePreKeys.isNotEmpty()) {
 if (maintenance.newOneTimeMlKemPreKeys.isNotEmpty()) {
     api.uploadOneTimeMlKemPreKeys(maintenance.newOneTimeMlKemPreKeys)
 }
+preKeyManager.acknowledgePublishedOneTimePreKeys(
+    classicalIds = maintenance.newOneTimePreKeys.map { it.id }.toSet(),
+    mlKemIds = maintenance.newOneTimeMlKemPreKeys.map { it.id }.toSet(),
+)
 ```
 
-The host validates each uploaded KEM prekey, then assembles a V2 fetch bundle with `BundleAssembler.withOneTimeMlKemPreKey`; it may add a classical one-time prekey afterward. A fetched V2 bundle chooses the hybrid handshake and does not fall back silently to V1. If a signed prekey was not rotated but the server needs the current bundle re-published, use `currentSignedPreKeyBundle()`. The application must make uploads idempotent and refresh both server counts before retrying; the library does not make network calls.
+Call the acknowledgement only for IDs the server confirms as accepted; on timeout, retain the queue and retry idempotently. Never delete local private prekeys to reconcile a server count: a server may already have handed a key out. The host validates each uploaded KEM prekey, then assembles a V2 fetch bundle with `BundleAssembler.withOneTimeMlKemPreKey`; it may add a classical one-time prekey afterward. A fetched V2 bundle chooses the hybrid handshake and does not fall back silently to V1. If a signed prekey was not rotated but the server needs the current bundle re-published, use `currentSignedPreKeyBundle()`. The library does not make network calls.
 
 ## Establish sessions and send to devices
 
@@ -77,6 +83,24 @@ api.sendPackets(encrypted.successes)
 ```
 
 `FanOutPlanner` includes the recipient's devices and, by default, the sender's other devices for self-sync. An unknown device list is an error, not an empty recipient list. `FanOutExecutor` bounds concurrency at eight by default; per-target `ProtocolError` values are returned in `failures`, while unrelated exceptions propagate.
+
+## Durable inbox and outbox
+
+Use the delivery-aware APIs when losing a returned packet or plaintext between protocol-state persistence and application handling is not acceptable. The application supplies a stable message ID scoped to the peer. Keep the ID and retry the exact same request (including the same `appContext`) after an uncertain result:
+
+```kotlin
+val ciphertext = engine.encryptForOutbox(peer, messageId, plaintext, appContext)
+api.send(peer, ciphertext)
+// Only after the server confirms acceptance:
+engine.acknowledgeOutgoing(peer, messageId)
+
+val received = engine.decryptToInbox(sender, inboundId, packetBytes, appContext)
+persistInApplicationInbox(sender, inboundId, received)
+// Only after the application has durably handled the message:
+engine.acknowledgeIncoming(sender, inboundId)
+```
+
+The persistent store commits ratchet state and ciphertext/plaintext in one `BlobStore` transaction. A repeated ID with the same request returns the stored payload without advancing the ratchet; reusing it for different payload or application context fails with `ProtocolError.DeliveryIdConflict`. Acknowledgement removes the payload but keeps a tombstone, so later retries fail with `ProtocolError.DeliveryAlreadyAcknowledged`. Use `loadOutgoing`/`loadIncoming` after a restart to recover pending payloads by their known IDs. Forget a tombstone only when the application no longer needs duplicate protection for that ID. These APIs require a `TransactionalDeliverySessionStore`; unsupported adapters fail closed. For fan-out, track each peer's ID and acknowledgement independently; a partial send must retry only unresolved targets with their original IDs.
 
 ## Receive messages
 
@@ -125,6 +149,7 @@ The relay sees the opaque request/envelope bytes but does not learn the identity
 - Handle `ProtocolError` explicitly. Do not log plaintext, key material, ciphertext, or raw protocol packets.
 - Supply wall-clock milliseconds for expiry and TTL checks; protect against device clock manipulation where the product requires it.
 - Keep network sender authentication and packet delivery separate from protocol decryption.
+- The ordinary `encrypt`/`decrypt` APIs are not coordinated with an application inbox or outbox; use the delivery-aware methods for crash-recoverable message handoff.
 - Provide durable backups and recovery policy for the encrypted store and master key. The library cannot recover state if either is lost.
 - `:backend-java` helpers only inspect/validate server-visible bytes; they do not provide the service endpoints used in these examples.
 

@@ -4,13 +4,14 @@ import dev.starken.e2ee.crypto.DomainContext
 import dev.starken.e2ee.crypto.KeyPairBytes
 import dev.starken.e2ee.crypto.PublicKeyBytes
 import dev.starken.e2ee.crypto.jvm.JvmCryptoSuite
+import dev.starken.e2ee.crypto.jvm.AeadKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class DeviceLinkingTest {
-    private val suite = JvmCryptoSuite.create()
+    private val suite = JvmCryptoSuite.create(AeadKind.AES_256_GCM)
     private val initiator = DeviceLinkInitiator(suite)
     private val authorizer = DeviceLinkAuthorizer(suite)
     private val primary = PeerAddress("alice", 1)

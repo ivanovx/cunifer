@@ -18,5 +18,15 @@ public interface IdentityKeyStore {
     /** Не може да презапише идентичността на собствения акаунт ([IllegalArgumentException]). */
     public suspend fun recordIdentity(userId: String, identity: IdentityPublicKeys)
 
+    /**
+     * Atomically checks trust and records an accepted identity. Implementations must serialize this by userId;
+     * a caller-side evaluate-then-record sequence is not sufficient for concurrent device handshakes.
+     */
+    public suspend fun recordIdentityIfAccepted(
+        userId: String,
+        identity: IdentityPublicKeys,
+        allowChangedIdentity: Boolean,
+    ): TrustDecision
+
     public suspend fun getRemoteIdentity(userId: String): IdentityPublicKeys?
 }

@@ -13,6 +13,33 @@ public interface PreKeyStore {
 
     public suspend fun storeOneTimePreKeys(records: List<OneTimePreKeyRecord>)
 
+    /**
+     * Atomically stores private keys and their public upload records. Stores that cannot provide this
+     * guarantee must fail explicitly rather than leave an unrecoverable private-key-only record.
+     */
+    public suspend fun storeOneTimePreKeysForUpload(records: List<OneTimePreKeyRecord>) {
+        throw ProtocolError.StorageError(IllegalStateException("durable prekey upload queue is not supported"))
+    }
+
+    public suspend fun listPendingOneTimePreKeyUploads(): List<OneTimePreKeyUpload> =
+        throw ProtocolError.StorageError(IllegalStateException("durable prekey upload queue is not supported"))
+
+    public suspend fun listPendingOneTimeMlKemPreKeyUploads(): List<OneTimeMlKemPreKeyUpload> =
+        throw ProtocolError.StorageError(IllegalStateException("durable prekey upload queue is not supported"))
+
+    /** Acknowledge only IDs whose upload the server has confirmed; private keys remain stored for handshakes. */
+    public suspend fun acknowledgeOneTimePreKeyUploads(classicalIds: Set<Int>, mlKemIds: Set<Int>) {
+        throw ProtocolError.StorageError(IllegalStateException("durable prekey upload queue is not supported"))
+    }
+
+    /** Atomically stores private keys and signed public upload records. */
+    public suspend fun storeOneTimeMlKemPreKeysForUpload(
+        records: List<OneTimeMlKemPreKeyRecord>,
+        uploads: List<OneTimeMlKemPreKeyUpload>,
+    ) {
+        throw ProtocolError.StorageError(IllegalStateException("durable prekey upload queue is not supported"))
+    }
+
     /** Връща НЕЗАВИСИМО копие — извикващият го затваря след употреба. */
     public suspend fun loadOneTimePreKey(keyId: Int): OneTimePreKeyRecord?
 

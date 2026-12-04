@@ -87,7 +87,7 @@ The Maven publication command publishes `:backend-java` and the JVM artifacts it
 | `:storage-indexeddb` | Browser-only adapter; Wasm/Node compile checks plus IndexedDB/Web Locks browser runtime tests |
 | `:backend-java` | JVM backend helper validation and packet inspection |
 
-`build` runs the configured verification tasks for included modules. Browser tests are opt-in; run `.\gradlew.bat :storage-indexeddb:wasmJsBrowserTest -Pe2ee.wasm.browserTests=true` in an environment with a supported browser. This does not imply an independent cryptographic audit. To discover the exact platform task names for a particular Gradle/Kotlin plugin environment, run `.\gradlew.bat tasks --all`.
+`build` runs the configured verification tasks for included modules. Browser tests are opt-in locally; run `.\gradlew.bat :storage-indexeddb:wasmJsBrowserTest '-Pe2ee.wasm.browserTests=true'` in an environment with Chrome. CI runs this task on pushes and pull requests. `CoverageGuidedDecoderFuzzTest` uses Jazzer with the deterministic fixtures as seeds; scheduled CI runs coverage-guided fuzzing for up to 15 minutes, while normal test runs replay the regression seeds. These checks do not imply an independent cryptographic audit. To discover the exact platform task names for a particular Gradle/Kotlin plugin environment, run `.\gradlew.bat tasks --all`.
 
 ## Validation boundaries
 

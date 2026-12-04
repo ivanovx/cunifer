@@ -1,13 +1,14 @@
 package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.jvm.JvmCryptoSuite
+import dev.starken.e2ee.crypto.jvm.AeadKind
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 
 class FanOutPlannerTest {
-    private val suite = JvmCryptoSuite.create()
+    private val suite = JvmCryptoSuite.create(AeadKind.AES_256_GCM)
     private val local = PeerAddress("alice", 1)
     private val identities = InMemoryIdentityKeyStore(local, IdentityKeyPair.generate(suite), 100)
     private val directory = InMemoryDeviceDirectory()

@@ -2,6 +2,7 @@ package dev.starken.e2ee.protocol.storage
 
 import dev.starken.e2ee.crypto.SecretBytes
 import dev.starken.e2ee.crypto.jvm.JvmCryptoSuite
+import dev.starken.e2ee.crypto.jvm.AeadKind
 import dev.starken.e2ee.protocol.DeviceInfo
 import dev.starken.e2ee.protocol.IdentityKeyPair
 import dev.starken.e2ee.protocol.PeerAddress
@@ -10,7 +11,11 @@ import dev.starken.e2ee.protocol.ProtocolError
 import dev.starken.e2ee.protocol.ProtocolLimits
 import dev.starken.e2ee.protocol.SkippedKeyPut
 import dev.starken.e2ee.protocol.TrustDecision
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.awaitAll
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -20,7 +25,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class PersistentStoresTest {
-    private val suite = JvmCryptoSuite.create()
+    private val suite = JvmCryptoSuite.create(AeadKind.AES_256_GCM)
     private val blobs = InMemoryBlobStore()
     private val master = AeadAtRestProtector.generateMasterKey(suite)
     private val protector = AeadAtRestProtector(suite, master)
@@ -160,6 +165,36 @@ class PersistentStoresTest {
         // собственият акаунт се сравнява с локалната идентичност и не може да се презапише
         assertEquals(TrustDecision.TRUSTED, restarted.evaluateTrust("alice", restarted.getLocalIdentity().publicKeys))
         assertFailsWith<IllegalArgumentException> { restarted.recordIdentity("alice", bob) }
+    }
+
+    @Test
+    fun concurrentFirstTrustForDifferentDeviceIdentitiesHasOneWinner() = runTest {
+        val address = PeerAddress("alice", 1)
+        val store = PersistentIdentityKeyStore.open(blobs, protector, address, 11) {
+            IdentityKeyPair.generate(suite)
+        }
+        val firstPair = IdentityKeyPair.generate(suite)
+        val secondPair = IdentityKeyPair.generate(suite)
+        val first = firstPair.publicKeys
+        val second = secondPair.publicKeys
+        val start = CompletableDeferred<Unit>()
+
+        val results = listOf(first, second).map { candidate ->
+            async(Dispatchers.Default) {
+                start.await()
+                runCatching { store.recordIdentityIfAccepted("bob", candidate, allowChangedIdentity = false) }
+            }
+        }
+        start.complete(Unit)
+        val completed = results.awaitAll()
+
+        assertEquals(1, completed.count { it.getOrNull() == TrustDecision.FIRST_USE })
+        assertEquals(1, completed.count { it.exceptionOrNull() is ProtocolError.UntrustedIdentity })
+        val stored = assertNotNull(store.getRemoteIdentity("bob"))
+        assertTrue(stored == first || stored == second)
+        firstPair.close()
+        secondPair.close()
+        store.close()
     }
 
     @Test

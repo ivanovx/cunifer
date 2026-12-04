@@ -1,0 +1,39 @@
+name: Validation
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * *"
+
+permissions:
+  contents: read
+
+jobs:
+  jvm-and-browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: browser-actions/setup-chrome@v1
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build, test, and run browser storage tests
+        run: ./gradlew build :storage-indexeddb:wasmJsBrowserTest '-Pe2ee.wasm.browserTests=true'
+
+  parser-fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run parser fuzz regression corpus or scheduled coverage-guided fuzzing
+        env:
+          JAZZER_FUZZ: ${{ github.event_name == 'schedule' && '1' || '' }}
+        run: ./gradlew :protocol-core:jvmTest --tests 'dev.starken.e2ee.protocol.CoverageGuidedDecoderFuzzTest'

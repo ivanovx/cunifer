@@ -2,6 +2,7 @@ package dev.starken.e2ee.protocol.storage
 
 import dev.starken.e2ee.crypto.SecretBytes
 import dev.starken.e2ee.crypto.jvm.JvmCryptoSuite
+import dev.starken.e2ee.crypto.jvm.AeadKind
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertNotNull
@@ -9,7 +10,7 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class CachingStoreIntegrationTest {
-    private val suite = JvmCryptoSuite.create()
+    private val suite = JvmCryptoSuite.create(AeadKind.AES_256_GCM)
     private val protector = AeadAtRestProtector(suite, AeadAtRestProtector.generateMasterKey(suite))
     private val keyId = ByteArray(32) { 1 }
 

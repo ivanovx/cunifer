@@ -22,6 +22,16 @@ public sealed class ProtocolError(message: String, cause: Throwable? = null) : E
         ProtocolError("Skipped message window exceeded", cause)
     public class AeadAuthenticationFailed(cause: Throwable? = null) : ProtocolError("Message authentication failed", cause)
     public class StorageError(cause: Throwable? = null) : ProtocolError("Storage failure", cause)
+    public class AtomicStorageRequired(cause: Throwable? = null) :
+        ProtocolError("This operation requires an atomic protocol-state store", cause)
+    public class DeliveryIdConflict(cause: Throwable? = null) :
+        ProtocolError("Delivery ID was reused for a different request", cause)
+    public class DeliveryAlreadyAcknowledged(cause: Throwable? = null) :
+        ProtocolError("Delivery was already acknowledged", cause)
+    public class DeliveryNotFound(cause: Throwable? = null) :
+        ProtocolError("Delivery record was not found", cause)
+    public class DeliveryPending(cause: Throwable? = null) :
+        ProtocolError("Delivery record is still pending acknowledgement", cause)
     public class OperationTimeout(cause: Throwable? = null) : ProtocolError("Operation timed out", cause)
     public class ProvisioningFailed(cause: Throwable? = null) : ProtocolError("Device linking failed", cause)
     public class DeviceListUnavailable(cause: Throwable? = null) : ProtocolError("Device list is not available", cause)

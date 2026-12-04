@@ -23,7 +23,7 @@ import kotlin.test.assertNull
 class BackendApiTest {
     private val now = 1_800_000_000_000L
     private val address = PeerAddress("bob", 2)
-    private val identity = IdentityKeyPair.generate(JvmCryptoSuite.create())
+    private val identity = IdentityKeyPair.generate(JvmCryptoSuite.create(AeadKind.AES_256_GCM))
     private val verifier = BundleVerifier()
 
     private fun bundleBytes(
@@ -89,7 +89,7 @@ class BackendApiTest {
         verifier.verifyUpload(bytes, "bob", 2, now, identity.signing.publicKey.copyBytes(), identity.dh.publicKey.copyBytes())
         verifier.verifyUpload(bytes, "bob", 2, now, null, null)
 
-        val other = IdentityKeyPair.generate(JvmCryptoSuite.create())
+        val other = IdentityKeyPair.generate(JvmCryptoSuite.create(AeadKind.AES_256_GCM))
         assertFailsWith<ProtocolError.UntrustedIdentity> {
             verifier.verifyUpload(bytes, "bob", 2, now, other.signing.publicKey.copyBytes(), null)
         }
@@ -100,7 +100,7 @@ class BackendApiTest {
 
     @Test
     fun assemblerAddsAnUnsignedOneTimePreKeyAndTheResultStillVerifies() {
-        val suite = JvmCryptoSuite.create()
+        val suite = JvmCryptoSuite.create(AeadKind.AES_256_GCM)
         val otp = suite.keyAgreement.generateKeyPair().publicKey
         val assembled = BundleAssembler.withOneTimePreKey(bundleBytes(), 55, otp.copyBytes())
 
@@ -112,7 +112,7 @@ class BackendApiTest {
 
     @Test
     fun assemblerRejectsBadKeysAndBundlesThatAlreadyHaveOne() {
-        val suite = JvmCryptoSuite.create()
+        val suite = JvmCryptoSuite.create(AeadKind.AES_256_GCM)
         assertFailsWith<ProtocolError.InvalidPublicKey> { BundleAssembler.withOneTimePreKey(bundleBytes(), 1, ByteArray(32)) }
         assertFailsWith<ProtocolError.MalformedPacket> { BundleAssembler.withOneTimePreKey(bundleBytes(), 1, ByteArray(31)) }
 
@@ -124,7 +124,7 @@ class BackendApiTest {
 
     @Test
     fun signedOneTimeMlKemPreKeysAreValidatedAndAssembledIntoVersionTwoBundles() {
-        val suite = JvmCryptoSuite.create()
+        val suite = JvmCryptoSuite.create(AeadKind.AES_256_GCM)
         val factory = PreKeyFactory(suite)
         val record = factory.generateOneTimeMlKemPreKeys(91, 1).single()
         try {

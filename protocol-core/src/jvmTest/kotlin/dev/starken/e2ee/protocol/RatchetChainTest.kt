@@ -2,13 +2,14 @@ package dev.starken.e2ee.protocol
 
 import dev.starken.e2ee.crypto.SecretBytes
 import dev.starken.e2ee.crypto.jvm.JvmCryptoSuite
+import dev.starken.e2ee.crypto.jvm.AeadKind
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertTrue
 
 class RatchetChainTest {
-    private val suite = JvmCryptoSuite.create()
+    private val suite = JvmCryptoSuite.create(AeadKind.AES_256_GCM)
     private val kdf = RatchetKdf(suite.kdf)
 
     private fun key(b: Int) = SecretBytes.adopt(ByteArray(32) { b.toByte() })

@@ -102,7 +102,7 @@ classDiagram
     CryptoSuite --> JcaSecureRandomSource
 ```
 
-`JvmCryptoSuite.create()` defaults to AES-256-GCM. `AeadKind.CHACHA20_POLY1305` selects ChaCha20-Poly1305 instead. The provider assigns suite ID 1 to AES-256-GCM and suite ID 2 to ChaCha20-Poly1305.
+`JvmCryptoSuite.create(aead)` requires an explicit AEAD selection. The provider assigns suite ID 1 to AES-256-GCM and suite ID 2 to ChaCha20-Poly1305; applications must configure communicating peers with the same suite.
 
 ### Wasm provider
 
@@ -152,7 +152,7 @@ Both providers expose FIPS 203 ML-KEM-768 with 1,184-byte public keys, 2,400-byt
 | 1 | X25519 | Ed25519 | HKDF-SHA256 / SHA-512 | AES-256-GCM | JVM |
 | 2 | X25519 | Ed25519 | HKDF-SHA256 / SHA-512 | ChaCha20-Poly1305 | JVM and Wasm |
 
-For JVM-to-Wasm interoperability, configure the JVM provider with `AeadKind.CHACHA20_POLY1305`. `JvmCryptoSuite.create()` without an argument selects suite 1 and therefore is not compatible with the Wasm default suite.
+For JVM-to-Wasm interoperability, configure the JVM provider explicitly with `AeadKind.CHACHA20_POLY1305`, which matches the Wasm default suite. No implicit JVM default is provided.
 
 ## Conformance tests
 

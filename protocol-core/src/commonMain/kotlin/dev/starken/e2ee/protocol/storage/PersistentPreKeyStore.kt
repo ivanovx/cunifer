@@ -4,7 +4,9 @@ import dev.starken.e2ee.protocol.BinaryReader
 import dev.starken.e2ee.protocol.BinaryWriter
 import dev.starken.e2ee.protocol.OneTimePreKeyRecord
 import dev.starken.e2ee.protocol.OneTimeMlKemPreKeyRecord
+import dev.starken.e2ee.protocol.OneTimeMlKemPreKeyUpload
 import dev.starken.e2ee.protocol.PeerAddress
+import dev.starken.e2ee.protocol.OneTimePreKeyUpload
 import dev.starken.e2ee.protocol.PreKeyFactory
 import dev.starken.e2ee.protocol.PreKeyKind
 import dev.starken.e2ee.protocol.PreKeyStore
@@ -16,6 +18,22 @@ public class PersistentPreKeyStore internal constructor(
     private val blobs: BlobStore,
     private val protector: AtRestProtector,
 ) : PreKeyStore {
+    internal fun belongsTo(store: BlobStore): Boolean = blobs === store
+
+    internal fun consumeOneTimePreKeys(
+        tx: BlobTransaction,
+        classicalKeyId: Int?,
+        mlKemKeyId: Int?,
+    ): Boolean {
+        val classicalKey = classicalKeyId?.toString()
+        val mlKemKey = mlKemKeyId?.toString()
+        if (classicalKey != null && tx.get(Tables.ONE_TIME_PREKEYS, classicalKey) == null) return false
+        if (mlKemKey != null && tx.get(Tables.ONE_TIME_ML_KEM_PREKEYS, mlKemKey) == null) return false
+        if (classicalKey != null) tx.delete(Tables.ONE_TIME_PREKEYS, classicalKey)
+        if (mlKemKey != null) tx.delete(Tables.ONE_TIME_ML_KEM_PREKEYS, mlKemKey)
+        return true
+    }
+
     override suspend fun storeSignedPreKey(record: SignedPreKeyRecord) {
         blobs.transaction { tx ->
             val key = record.id.toString()
@@ -47,6 +65,57 @@ public class PersistentPreKeyStore internal constructor(
             }
         }
     }
+
+    override suspend fun storeOneTimePreKeysForUpload(records: List<OneTimePreKeyRecord>) {
+        require(records.size == records.map { it.id }.toSet().size && records.all { it.id >= 0 }) {
+            "prekey upload IDs must be unique and non-negative"
+        }
+        blobs.transaction { tx ->
+            for (record in records) {
+                val key = record.id.toString()
+                tx.put(
+                    Tables.ONE_TIME_PREKEYS,
+                    key,
+                    protector.sealTo(Tables.ONE_TIME_PREKEYS, key, StateCodec.encodeOneTimePreKey(record)),
+                )
+                val upload = BinaryWriter(1 + dev.starken.e2ee.crypto.PublicKeyBytes.SIZE)
+                try {
+                    upload.u8(1)
+                    upload.bytes(record.keyPair.publicKey.copyBytes())
+                    tx.put(
+                        Tables.PENDING_ONE_TIME_PREKEY_UPLOADS,
+                        key,
+                        protector.sealTo(Tables.PENDING_ONE_TIME_PREKEY_UPLOADS, key, upload.toByteArray()),
+                    )
+                } finally {
+                    upload.wipe()
+                }
+            }
+        }
+    }
+
+    override suspend fun listPendingOneTimePreKeyUploads(): List<OneTimePreKeyUpload> =
+        blobs.transaction { tx ->
+            tx.scan(Tables.PENDING_ONE_TIME_PREKEY_UPLOADS, "").map { entry ->
+                val keyId = entry.key.toIntOrNull()?.takeIf { it >= 0 }
+                    ?: throw ProtocolError.StorageError(IllegalStateException("invalid pending prekey ID"))
+                val plaintext = protector.openFrom(Tables.PENDING_ONE_TIME_PREKEY_UPLOADS, entry.key, entry.value)
+                try {
+                    decoding {
+                        val reader = BinaryReader(plaintext)
+                        if (reader.u8() != 1) throw ProtocolError.MalformedPacket()
+                        val upload = OneTimePreKeyUpload(
+                            keyId,
+                            reader.bytes(dev.starken.e2ee.crypto.PublicKeyBytes.SIZE),
+                        )
+                        reader.requireFullyConsumed()
+                        upload
+                    }
+                } finally {
+                    plaintext.fill(0)
+                }
+            }.sortedBy { it.id }
+        }
 
     override suspend fun loadOneTimePreKey(keyId: Int): OneTimePreKeyRecord? =
         blobs.transaction { tx ->
@@ -82,6 +151,79 @@ public class PersistentPreKeyStore internal constructor(
         }
     }
 
+    override suspend fun storeOneTimeMlKemPreKeysForUpload(
+        records: List<OneTimeMlKemPreKeyRecord>,
+        uploads: List<OneTimeMlKemPreKeyUpload>,
+    ) {
+        require(records.size == records.map { it.id }.toSet().size)
+        require(records.all { it.id >= 0 } && uploads.all { it.id >= 0 })
+        require(uploads.size == uploads.map { it.id }.toSet().size)
+        require(records.map { it.id }.toSet() == uploads.map { it.id }.toSet()) {
+            "each ML-KEM key must have exactly one upload record"
+        }
+        val uploadsById = uploads.associateBy { it.id }
+        blobs.transaction { tx ->
+            for (record in records) {
+                val key = record.id.toString()
+                tx.put(
+                    Tables.ONE_TIME_ML_KEM_PREKEYS,
+                    key,
+                    protector.sealTo(
+                        Tables.ONE_TIME_ML_KEM_PREKEYS, key, StateCodec.encodeOneTimeMlKemPreKey(record),
+                    ),
+                )
+                val upload = checkNotNull(uploadsById[record.id])
+                val writer = BinaryWriter(
+                    1 + dev.starken.e2ee.crypto.MlKem768PublicKey.PUBLIC_KEY_SIZE +
+                        dev.starken.e2ee.protocol.PreKeyBundle.SIGNATURE_SIZE,
+                )
+                try {
+                    writer.u8(1)
+                    writer.bytes(upload.publicKey.copyBytes())
+                    writer.bytes(upload.signature)
+                    tx.put(
+                        Tables.PENDING_ONE_TIME_ML_KEM_UPLOADS,
+                        key,
+                        protector.sealTo(Tables.PENDING_ONE_TIME_ML_KEM_UPLOADS, key, writer.toByteArray()),
+                    )
+                } finally {
+                    writer.wipe()
+                }
+            }
+        }
+    }
+
+    override suspend fun listPendingOneTimeMlKemPreKeyUploads(): List<OneTimeMlKemPreKeyUpload> =
+        blobs.transaction { tx ->
+            tx.scan(Tables.PENDING_ONE_TIME_ML_KEM_UPLOADS, "").map { entry ->
+                val keyId = entry.key.toIntOrNull()?.takeIf { it >= 0 }
+                    ?: throw ProtocolError.StorageError(IllegalStateException("invalid pending ML-KEM prekey ID"))
+                val plaintext = protector.openFrom(Tables.PENDING_ONE_TIME_ML_KEM_UPLOADS, entry.key, entry.value)
+                try {
+                    decoding {
+                        val reader = BinaryReader(plaintext)
+                        if (reader.u8() != 1) throw ProtocolError.MalformedPacket()
+                        val publicKey = dev.starken.e2ee.crypto.MlKem768PublicKey(
+                            reader.bytes(dev.starken.e2ee.crypto.MlKem768PublicKey.PUBLIC_KEY_SIZE),
+                        )
+                        val signature = reader.bytes(dev.starken.e2ee.protocol.PreKeyBundle.SIGNATURE_SIZE)
+                        reader.requireFullyConsumed()
+                        OneTimeMlKemPreKeyUpload(keyId, publicKey, signature)
+                    }
+                } finally {
+                    plaintext.fill(0)
+                }
+            }.sortedBy { it.id }
+        }
+
+    override suspend fun acknowledgeOneTimePreKeyUploads(classicalIds: Set<Int>, mlKemIds: Set<Int>) {
+        require(classicalIds.all { it >= 0 } && mlKemIds.all { it >= 0 }) { "prekey IDs must be non-negative" }
+        blobs.transaction { tx ->
+            classicalIds.forEach { tx.delete(Tables.PENDING_ONE_TIME_PREKEY_UPLOADS, it.toString()) }
+            mlKemIds.forEach { tx.delete(Tables.PENDING_ONE_TIME_ML_KEM_UPLOADS, it.toString()) }
+        }
+    }
+
     override suspend fun loadOneTimeMlKemPreKey(keyId: Int): OneTimeMlKemPreKeyRecord? =
         blobs.transaction { tx ->
             val key = keyId.toString()
@@ -102,15 +244,7 @@ public class PersistentPreKeyStore internal constructor(
         blobs.transaction { tx -> tx.scan(Tables.ONE_TIME_ML_KEM_PREKEYS, "").size }
 
     override suspend fun consumeOneTimePreKeys(classicalKeyId: Int?, mlKemKeyId: Int?): Boolean =
-        blobs.transaction { tx ->
-            val classicalKey = classicalKeyId?.toString()
-            val mlKemKey = mlKemKeyId?.toString()
-            if (classicalKey != null && tx.get(Tables.ONE_TIME_PREKEYS, classicalKey) == null) return@transaction false
-            if (mlKemKey != null && tx.get(Tables.ONE_TIME_ML_KEM_PREKEYS, mlKemKey) == null) return@transaction false
-            if (classicalKey != null) tx.delete(Tables.ONE_TIME_PREKEYS, classicalKey)
-            if (mlKemKey != null) tx.delete(Tables.ONE_TIME_ML_KEM_PREKEYS, mlKemKey)
-            true
-        }
+        blobs.transaction { tx -> consumeOneTimePreKeys(tx, classicalKeyId, mlKemKeyId) }
 
     override suspend fun allocateIds(kind: PreKeyKind, count: Int): Int {
         require(count in 1..PreKeyFactory.MAX_BATCH) { "invalid count" }

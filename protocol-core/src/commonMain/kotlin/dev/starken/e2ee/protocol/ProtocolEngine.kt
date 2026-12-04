@@ -19,12 +19,11 @@ import dev.starken.e2ee.protocol.domain.session.SkippedEntry
  *    Грешен/подправен пакет не променя нищо — нито сесията, нито кеша, нито one-time prekey-ите.
  *  - **Persist before release:** при шифроване напредналото състояние се записва ПРЕДИ шифрованото съобщение да
  *    бъде върнато (срив може да изгуби номер, но никога не повтаря ключ).
- *  - **Ред на commit при дешифриране:** пропуснати ключове в кеша -> запис на сесията -> консумиране на one-time
- *    prekey -> запис на идентичността. Всяка стъпка е идемпотентна при повторно доставяне.
+ *  - **Persist before release:** първоначално съобщение се приема само през обща транзакция, която записва
+ *    сесията, пропуснатите ключове, консумирането на prekey и доверието заедно.
  *  - Операциите по един peer се сериализират от [SessionLockManager].
  *
- * Стореве за сесии и пропуснати ключове са отделни интерфейси, така че commit-ът между тях не е една
- * транзакция; редът по-горе гарантира, че при срив се губи най-много съобщение, а не сигурност.
+ * Трайните адаптери без обща транзакция отказват тези операции преди да променят състояние.
  */
 public class ProtocolEngine(
     private val suite: CryptoSuite,
@@ -63,16 +62,50 @@ public class ProtocolEngine(
             val existing = sessions.load(peer)
             val record = existing?.withNewCurrent(session, limits.maxArchivedSessions) ?: SessionRecord(session)
             try {
+                if (validated.trust != TrustDecision.TRUSTED && peer.userId != local.userId) {
+                    identities.recordIdentityIfAccepted(
+                        peer.userId,
+                        IdentityPublicKeys(bundle.identitySigningKey, bundle.identityDhKey),
+                        bundlePolicy.identityChangePolicy == IdentityChangePolicy.ALLOW_WITH_FLAG,
+                    )
+                }
                 sessions.saveAtomic(peer, record)
             } finally {
                 record.close()
                 existing?.close()
             }
-            if (validated.trust != TrustDecision.TRUSTED && peer.userId != local.userId) {
-                identities.recordIdentity(peer.userId, IdentityPublicKeys(bundle.identitySigningKey, bundle.identityDhKey))
-            }
             EstablishedSession(session.sessionId, validated.trust)
         }
+    }
+
+    public suspend fun acknowledgeOutgoing(peer: PeerAddress, messageId: String) {
+        ProtocolDeliveryIds.validate(messageId)
+        deliveryStore().acknowledgeOutgoing(peer, messageId)
+    }
+
+    public suspend fun loadOutgoing(peer: PeerAddress, messageId: String): StoredProtocolDelivery? {
+        ProtocolDeliveryIds.validate(messageId)
+        return deliveryStore().loadOutgoing(peer, messageId)
+    }
+
+    public suspend fun forgetAcknowledgedOutgoing(peer: PeerAddress, messageId: String) {
+        ProtocolDeliveryIds.validate(messageId)
+        deliveryStore().forgetAcknowledgedOutgoing(peer, messageId)
+    }
+
+    public suspend fun acknowledgeIncoming(peer: PeerAddress, messageId: String) {
+        ProtocolDeliveryIds.validate(messageId)
+        deliveryStore().acknowledgeIncoming(peer, messageId)
+    }
+
+    public suspend fun loadIncoming(peer: PeerAddress, messageId: String): StoredProtocolDelivery? {
+        ProtocolDeliveryIds.validate(messageId)
+        return deliveryStore().loadIncoming(peer, messageId)
+    }
+
+    public suspend fun forgetAcknowledgedIncoming(peer: PeerAddress, messageId: String) {
+        ProtocolDeliveryIds.validate(messageId)
+        deliveryStore().forgetAcknowledgedIncoming(peer, messageId)
     }
 
     /**
@@ -116,6 +149,33 @@ public class ProtocolEngine(
     }
 
     /**
+     * Encrypts once for a durable outbox. Repeating the same peer/message ID and plaintext returns the stored
+     * ciphertext without advancing the ratchet; reusing the ID for different plaintext fails.
+     */
+    public suspend fun encryptForOutbox(
+        peer: PeerAddress,
+        messageId: String,
+        plaintext: ByteArray,
+        appContext: ByteArray = ByteArray(0),
+    ): ByteArray {
+        ProtocolDeliveryIds.validate(messageId)
+        val deliveryStore = sessions as? TransactionalDeliverySessionStore
+            ?: throw ProtocolError.AtomicStorageRequired()
+        val digest = deliveryRequestDigest(plaintext, appContext)
+        try {
+            val local = identities.getLocalAddress()
+            return locks.withSessionLock(lockKey(peer), limits.lockTimeoutMillis) {
+                deliveryStore.loadOutgoing(peer, messageId)?.let { existing ->
+                    return@withSessionLock deliveryPayload(existing, digest)
+                }
+                encryptLocked(local, peer, plaintext, appContext, OutgoingDelivery(messageId, digest))
+            }
+        } finally {
+            digest.fill(0)
+        }
+    }
+
+    /**
      * Приема обикновено съобщение или [PreKeyMessage]. [from] идва от транспорта; той е вързан в AAD, така че
      * подменен подател дава грешка на автентикацията. Връща plaintext или хвърля [ProtocolError].
      */
@@ -125,6 +185,31 @@ public class ProtocolEngine(
             is InboundPacket.PreKey -> decryptPreKey(from, inbound.message, appContext)
         }
 
+    /**
+     * Decrypts once into a durable inbox. Repeating the same peer/message ID and packet returns the stored plaintext
+     * without advancing the ratchet; acknowledgement retains an ID tombstone until explicitly forgotten.
+     */
+    public suspend fun decryptToInbox(
+        from: PeerAddress,
+        messageId: String,
+        packet: ByteArray,
+        appContext: ByteArray = ByteArray(0),
+    ): ByteArray {
+        ProtocolDeliveryIds.validate(messageId)
+        val deliveryStore = sessions as? TransactionalDeliverySessionStore
+            ?: throw ProtocolError.AtomicStorageRequired()
+        val digest = deliveryRequestDigest(packet, appContext)
+        try {
+            val delivery = IncomingDelivery(messageId, digest)
+            return when (val inbound = InboundPacket.decode(packet, limits)) {
+                is InboundPacket.Message -> decryptMessage(from, inbound.packet, appContext, delivery, deliveryStore)
+                is InboundPacket.PreKey -> decryptPreKey(from, inbound.message, appContext, delivery, deliveryStore)
+            }
+        } finally {
+            digest.fill(0)
+        }
+    }
+
     // ---------------------------------------------------------------- encrypt
 
     private suspend fun encryptLocked(
@@ -132,6 +217,7 @@ public class ProtocolEngine(
         peer: PeerAddress,
         plaintext: ByteArray,
         appContext: ByteArray,
+        delivery: OutgoingDelivery? = null,
     ): ByteArray {
         val record = sessions.load(peer) ?: throw ProtocolError.SessionNotFound()
         try {
@@ -139,8 +225,11 @@ public class ProtocolEngine(
             val context = PairwiseContext(local, peer, work.localIdentityDhKey, work.remoteIdentityDhKey)
             val packet = ratchet.encrypt(work, plaintext, context, appContext)
             val bytes = outgoing(local, work, packet)
-            sessions.saveAtomic(peer, record) // persist-before-release
-            return bytes
+            if (delivery == null) {
+                sessions.saveAtomic(peer, record)
+                return bytes
+            }
+            return deliveryStore().commitOutgoing(peer, record, delivery.messageId, delivery.requestDigest, bytes)
         } finally {
             record.close()
         }
@@ -160,37 +249,52 @@ public class ProtocolEngine(
 
     // ---------------------------------------------------------------- decrypt
 
-    private suspend fun decryptMessage(from: PeerAddress, packet: WirePacket, appContext: ByteArray): ByteArray {
+    private suspend fun decryptMessage(
+        from: PeerAddress,
+        packet: WirePacket,
+        appContext: ByteArray,
+        delivery: IncomingDelivery? = null,
+        deliveryStore: TransactionalDeliverySessionStore? = null,
+    ): ByteArray {
         if (packet.suiteId != suite.suiteId) throw ProtocolError.MalformedPacket()
         val local = identities.getLocalAddress()
         return locks.withSessionLock(lockKey(from), limits.lockTimeoutMillis) {
+            if (delivery != null) {
+                val existing = checkNotNull(deliveryStore).loadIncoming(from, delivery.messageId)
+                if (existing != null) return@withSessionLock deliveryPayload(existing, delivery.requestDigest)
+            }
             val record = sessions.load(from) ?: throw ProtocolError.SessionNotFound()
             try {
-                decryptAndCommit(local, from, record, packet, appContext)
+                decryptAndCommit(local, from, record, packet, appContext, delivery)
             } finally {
                 record.close()
             }
         }
     }
 
-    private suspend fun decryptPreKey(from: PeerAddress, message: PreKeyMessage, appContext: ByteArray): ByteArray {
+    private suspend fun decryptPreKey(
+        from: PeerAddress,
+        message: PreKeyMessage,
+        appContext: ByteArray,
+        delivery: IncomingDelivery? = null,
+        deliveryStore: TransactionalDeliverySessionStore? = null,
+    ): ByteArray {
         if (message.suiteId != suite.suiteId) throw ProtocolError.MalformedPacket()
         if (message.sender != from) throw ProtocolError.HandshakeFailed()
         val local = identities.getLocalAddress()
         return locks.withSessionLock(lockKey(from), limits.lockTimeoutMillis) {
+            if (delivery != null) {
+                val existingDelivery = checkNotNull(deliveryStore).loadIncoming(from, delivery.messageId)
+                if (existingDelivery != null) return@withSessionLock deliveryPayload(existingDelivery, delivery.requestDigest)
+            }
             val existing = sessions.load(from)
             try {
                 if (existing != null && existing.hasBaseKey(message.ephemeralKey)) {
                     // повторно доставено първо съобщение на вече установена сесия: обикновен път, без нов X3DH
-                    decryptAndCommit(local, from, existing, message.inner, appContext)
+                    decryptAndCommit(local, from, existing, message.inner, appContext, delivery)
                 } else {
-                    val mlKemId = message.oneTimeMlKemPreKeyId
-                    if (mlKemId == null) {
-                        acceptNewSession(local, from, existing, message, appContext)
-                    } else {
-                        locks.withSessionLock("one-time-mlkem:$mlKemId", limits.lockTimeoutMillis) {
-                            acceptNewSession(local, from, existing, message, appContext)
-                        }
+                    withPreKeyLocks(message) {
+                        acceptNewSession(local, from, existing, message, appContext, delivery)
                     }
                 }
             } finally {
@@ -206,6 +310,7 @@ public class ProtocolEngine(
         record: SessionRecord,
         packet: WirePacket,
         appContext: ByteArray,
+        delivery: IncomingDelivery? = null,
     ): ByteArray {
         val candidates = listOf(record.current) + record.previous
         var firstError: ProtocolError? = null
@@ -217,7 +322,7 @@ public class ProtocolEngine(
                 continue
             }
             try {
-                commit(from, record, index, candidate.sessionId, outcome)
+                commit(from, record, index, candidate.sessionId, outcome, delivery)
                 return outcome.plaintext
             } finally {
                 outcome.close()
@@ -232,21 +337,31 @@ public class ProtocolEngine(
         index: Int,
         sessionId: String,
         outcome: SessionOutcome,
+        delivery: IncomingDelivery? = null,
     ) {
         val puts = outcome.skipped.map { SkippedKeyPut(sessionId, it.keyId, it.number, it.seed) }
         val removes = listOfNotNull(outcome.consumed?.let { SkippedKeyRef(it.scope, it.keyId, it.counter) })
         val next = nextRecord(record, index, outcome.newState)
         try {
-            applyState(peer, next, puts, removes)
+            if (delivery == null) {
+                applyState(peer, next, puts, removes)
+            } else {
+                deliveryStore().commitIncoming(
+                    peer = peer,
+                    record = next,
+                    skippedKeys = puts,
+                    removedSkippedKeys = removes,
+                    messageId = delivery.messageId,
+                    requestDigest = delivery.requestDigest,
+                    plaintext = outcome.plaintext,
+                )
+            }
         } finally {
             next?.close()
         }
     }
 
-    /**
-     * Записва промените по сесията. С [TransactionalSessionStore] всичко е една транзакция; иначе се пише
-     * поетапно в безопасен ред: добавяне на пропуснати ключове -> изтриване на консумиран -> запис на сесията.
-     */
+    /** Записва сесията и skipped-key промените атомарно за persistent/custom адаптери. */
     private suspend fun applyState(
         peer: PeerAddress,
         record: SessionRecord?,
@@ -257,6 +372,9 @@ public class ProtocolEngine(
         if (transactional != null) {
             transactional.commit(peer, record, puts, removes)
             return
+        }
+        if (sessions !is InMemorySessionStore || skippedKeys !is InMemorySkippedKeyCache) {
+            throw ProtocolError.AtomicStorageRequired()
         }
         for (p in puts) skippedKeys.putBounded(p.scopeId, p.keyId, p.counter, p.messageKey)
         for (r in removes) skippedKeys.remove(r.scopeId, r.keyId, r.counter)
@@ -284,7 +402,15 @@ public class ProtocolEngine(
         existing: SessionRecord?,
         message: PreKeyMessage,
         appContext: ByteArray,
+        delivery: IncomingDelivery? = null,
     ): ByteArray {
+        val transactional = sessions as? TransactionalInboundSessionStore
+        val volatileInMemory = sessions is InMemorySessionStore &&
+            skippedKeys is InMemorySkippedKeyCache &&
+            preKeys is InMemoryPreKeyStore &&
+            identities is InMemoryIdentityKeyStore
+        if (transactional == null && !volatileInMemory) throw ProtocolError.AtomicStorageRequired()
+
         // 1) подпис на инициатора, вързан към НАШЕТО устройство
         val payload = PreKeyMessage.signedPayload(
             message.sender, local, message.registrationId, message.identitySigningKey, message.identityDhKey,
@@ -383,18 +509,53 @@ public class ProtocolEngine(
             val puts = outcome.skipped.map { SkippedKeyPut(state.sessionId, it.keyId, it.number, it.seed) }
             val record = existing?.withNewCurrent(state.copy(), limits.maxArchivedSessions) ?: SessionRecord(state.copy())
             try {
-                applyState(from, record, puts, emptyList())
+                if (transactional != null) {
+                    transactional.commitInbound(
+                        peer = from,
+                        record = record,
+                        skippedKeys = puts,
+                        preKeys = preKeys,
+                        oneTimePreKeyId = oneTimeId,
+                        oneTimeMlKemPreKeyId = oneTimeMlKemId,
+                        identities = identities,
+                        remoteUserId = from.userId,
+                        remoteIdentity = remoteKeys,
+                        allowChangedIdentity = bundlePolicy.identityChangePolicy == IdentityChangePolicy.ALLOW_WITH_FLAG,
+                        deliveryMessageId = delivery?.messageId,
+                        deliveryRequestDigest = delivery?.requestDigest,
+                        deliveryPlaintext = delivery?.let { outcome.plaintext },
+                    )
+                } else {
+                    if (trust != TrustDecision.TRUSTED && from.userId != local.userId) {
+                        identities.recordIdentityIfAccepted(
+                            from.userId,
+                            remoteKeys,
+                            bundlePolicy.identityChangePolicy == IdentityChangePolicy.ALLOW_WITH_FLAG,
+                        )
+                    }
+                    applyState(from, record, puts, emptyList())
+                    if (!preKeys.consumeOneTimePreKeys(oneTimeId, oneTimeMlKemId)) {
+                        throw ProtocolError.HandshakeFailed()
+                    }
+                }
             } finally {
                 record.close()
             }
-            if (!preKeys.consumeOneTimePreKeys(oneTimeId, oneTimeMlKemId)) {
-                throw ProtocolError.HandshakeFailed()
-            }
-            if (trust != TrustDecision.TRUSTED && from.userId != local.userId) identities.recordIdentity(from.userId, remoteKeys)
             return outcome.plaintext
         } finally {
             outcome.close()
         }
+    }
+
+    private suspend fun <T> withPreKeyLocks(message: PreKeyMessage, block: suspend () -> T): T {
+        val keys = buildList {
+            message.oneTimePreKeyId?.let { add("one-time-classical:$it") }
+            message.oneTimeMlKemPreKeyId?.let { add("one-time-mlkem:$it") }
+        }
+        suspend fun acquire(index: Int): T =
+            if (index == keys.size) block()
+            else locks.withSessionLock(keys[index], limits.lockTimeoutMillis) { acquire(index + 1) }
+        return acquire(0)
     }
 
     // ---------------------------------------------------------------- X3DH initiator
@@ -471,5 +632,45 @@ public class ProtocolEngine(
 
     private fun newSessionId(): String = suite.random.nextBytes(16).toHexString()
 
+    private fun deliveryStore(): TransactionalDeliverySessionStore =
+        sessions as? TransactionalDeliverySessionStore ?: throw ProtocolError.AtomicStorageRequired()
+
+    private fun deliveryRequestDigest(payload: ByteArray, appContext: ByteArray): ByteArray {
+        val writer = BinaryWriter(8 + payload.size + appContext.size)
+        try {
+            writer.lengthPrefixed(payload)
+            writer.lengthPrefixed(appContext)
+            val encoded = writer.toByteArray()
+            return try {
+                suite.sha512.digest(encoded)
+            } finally {
+                encoded.fill(0)
+            }
+        } finally {
+            writer.wipe()
+        }
+    }
+
+    private fun deliveryPayload(delivery: StoredProtocolDelivery, requestDigest: ByteArray): ByteArray {
+        try {
+            val storedDigest = delivery.requestDigest
+            try {
+                if (!storedDigest.contentEquals(requestDigest)) throw ProtocolError.DeliveryIdConflict()
+            } finally {
+                storedDigest.fill(0)
+            }
+            if (delivery.status == ProtocolDeliveryStatus.ACKNOWLEDGED) {
+                throw ProtocolError.DeliveryAlreadyAcknowledged()
+            }
+            return delivery.payload ?: throw ProtocolError.StorageError()
+        } finally {
+            delivery.wipe()
+        }
+    }
+
     private fun lockKey(peer: PeerAddress): String = "session:$peer"
 }
+
+private data class OutgoingDelivery(val messageId: String, val requestDigest: ByteArray)
+
+private data class IncomingDelivery(val messageId: String, val requestDigest: ByteArray)

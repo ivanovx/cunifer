@@ -28,6 +28,14 @@ public class PreKeyManager(
         }
     }
 
+    /** Removes upload retries only after the server confirms the corresponding IDs. */
+    public suspend fun acknowledgePublishedOneTimePreKeys(
+        classicalIds: Set<Int> = emptySet(),
+        mlKemIds: Set<Int> = emptySet(),
+    ) {
+        preKeys.acknowledgeOneTimePreKeyUploads(classicalIds, mlKemIds)
+    }
+
     /**
      * Попълва класическите prekeys и, когато е подаден [serverOneTimeMlKemPreKeyCount], ML-KEM prekeys.
      *
@@ -76,36 +84,41 @@ public class PreKeyManager(
         }
 
         // 3) one-time prekeys според броя на сървъра
-        val uploads = ArrayList<OneTimePreKeyUpload>()
         if (serverOneTimePreKeyCount < policy.oneTimePreKeyLowWatermark) {
-            val count = policy.oneTimePreKeyTarget - serverOneTimePreKeyCount
-            val first = preKeys.allocateIds(PreKeyKind.ONE_TIME, count)
-            val records = factory.generateOneTimePreKeys(first, count)
-            try {
-                preKeys.storeOneTimePreKeys(records)
-                records.forEach { uploads += OneTimePreKeyUpload(it.id, it.keyPair.publicKey.copyBytes()) }
-            } finally {
-                records.forEach { it.close() }
+            val pendingCount = preKeys.listPendingOneTimePreKeyUploads().size
+            val count = (policy.oneTimePreKeyTarget - serverOneTimePreKeyCount - pendingCount).coerceAtLeast(0)
+            if (count > 0) {
+                val first = preKeys.allocateIds(PreKeyKind.ONE_TIME, count)
+                val records = factory.generateOneTimePreKeys(first, count)
+                try {
+                    preKeys.storeOneTimePreKeysForUpload(records)
+                } finally {
+                    records.forEach { it.close() }
+                }
             }
         }
 
-        val mlKemUploads = ArrayList<OneTimeMlKemPreKeyUpload>()
         if (serverOneTimeMlKemPreKeyCount != null &&
             serverOneTimeMlKemPreKeyCount < policy.oneTimePreKeyLowWatermark
         ) {
-            val count = policy.oneTimePreKeyTarget - serverOneTimeMlKemPreKeyCount
-            val first = preKeys.allocateIds(PreKeyKind.ONE_TIME_ML_KEM, count)
-            val records = factory.generateOneTimeMlKemPreKeys(first, count)
-            try {
-                val signedUploads = records.map {
-                    factory.signOneTimeMlKemPreKey(identity, address, registrationId, it)
+            val pendingCount = preKeys.listPendingOneTimeMlKemPreKeyUploads().size
+            val count = (policy.oneTimePreKeyTarget - serverOneTimeMlKemPreKeyCount - pendingCount).coerceAtLeast(0)
+            if (count > 0) {
+                val first = preKeys.allocateIds(PreKeyKind.ONE_TIME_ML_KEM, count)
+                val records = factory.generateOneTimeMlKemPreKeys(first, count)
+                try {
+                    val signedUploads = records.map {
+                        factory.signOneTimeMlKemPreKey(identity, address, registrationId, it)
+                    }
+                    preKeys.storeOneTimeMlKemPreKeysForUpload(records, signedUploads)
+                } finally {
+                    records.forEach { it.close() }
                 }
-                preKeys.storeOneTimeMlKemPreKeys(records)
-                mlKemUploads += signedUploads
-            } finally {
-                records.forEach { it.close() }
             }
         }
-        return PreKeyMaintenance(bundleBytes, uploads, deleted, mlKemUploads)
+        val pendingClassicalUploads = preKeys.listPendingOneTimePreKeyUploads()
+            .sortedBy { it.id }
+        val pendingMlKemUploads = preKeys.listPendingOneTimeMlKemPreKeyUploads().sortedBy { it.id }
+        return PreKeyMaintenance(bundleBytes, pendingClassicalUploads, deleted, pendingMlKemUploads)
     }
 }

@@ -4,7 +4,7 @@ import dev.starken.e2ee.crypto.CryptoSuite
 import dev.starken.e2ee.crypto.HkdfSha256
 
 public object JvmCryptoSuite {
-    public fun create(aead: AeadKind = AeadKind.AES_256_GCM): CryptoSuite {
+    public fun create(aead: AeadKind): CryptoSuite {
         val random = JcaSecureRandomSource()
         return CryptoSuite(
             suiteId = aead.suiteId,
