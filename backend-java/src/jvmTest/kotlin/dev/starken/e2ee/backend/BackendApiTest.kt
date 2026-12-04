@@ -120,44 +120,44 @@ class BackendApiTest {
         assertFailsWith<IllegalArgumentException> {
             BundleAssembler.withOneTimePreKey(withOtp, 2, suite.keyAgreement.generateKeyPair().publicKey.copyBytes())
         }
+    }
 
-        @Test
-        fun signedOneTimeMlKemPreKeysAreValidatedAndAssembledIntoVersionTwoBundles() {
-            val suite = JvmCryptoSuite.create()
-            val factory = PreKeyFactory(suite)
-            val record = factory.generateOneTimeMlKemPreKeys(91, 1).single()
-            try {
-                val upload = factory.signOneTimeMlKemPreKey(identity, address, 22, record)
+    @Test
+    fun signedOneTimeMlKemPreKeysAreValidatedAndAssembledIntoVersionTwoBundles() {
+        val suite = JvmCryptoSuite.create()
+        val factory = PreKeyFactory(suite)
+        val record = factory.generateOneTimeMlKemPreKeys(91, 1).single()
+        try {
+            val upload = factory.signOneTimeMlKemPreKey(identity, address, 22, record)
+            verifier.verifyOneTimeMlKemPreKeyUpload(
+                suite.suiteId, "bob", 2, 22,
+                identity.signing.publicKey.copyBytes(), identity.dh.publicKey.copyBytes(), upload,
+            )
+            val assembled = BundleAssembler.withOneTimeMlKemPreKey(bundleBytes(), upload)
+            val bundle = PreKeyBundle.decode(assembled)
+            assertEquals(2, bundle.version)
+            assertEquals(91, bundle.oneTimeMlKemPreKeyId)
+            assertEquals(91, verifier.verifyUpload(assembled, "bob", 2, now).oneTimeMlKemPreKeyId)
+
+            val withClassical = BundleAssembler.withOneTimePreKey(
+                assembled, 55, suite.keyAgreement.generateKeyPair().publicKey.copyBytes(),
+            )
+            val both = PreKeyBundle.decode(withClassical)
+            assertEquals(55, both.oneTimePreKeyId)
+            assertEquals(91, both.oneTimeMlKemPreKeyId)
+            verifier.verifyUpload(withClassical, "bob", 2, now)
+
+            val badUpload = dev.starken.e2ee.protocol.OneTimeMlKemPreKeyUpload(
+                upload.id, upload.publicKey, upload.signature.also { it[0] = (it[0].toInt() xor 1).toByte() },
+            )
+            assertFailsWith<ProtocolError.InvalidSignature> {
                 verifier.verifyOneTimeMlKemPreKeyUpload(
                     suite.suiteId, "bob", 2, 22,
-                    identity.signing.publicKey.copyBytes(), identity.dh.publicKey.copyBytes(), upload,
+                    identity.signing.publicKey.copyBytes(), identity.dh.publicKey.copyBytes(), badUpload,
                 )
-                val assembled = BundleAssembler.withOneTimeMlKemPreKey(bundleBytes(), upload)
-                val bundle = PreKeyBundle.decode(assembled)
-                assertEquals(2, bundle.version)
-                assertEquals(91, bundle.oneTimeMlKemPreKeyId)
-                assertEquals(91, verifier.verifyUpload(assembled, "bob", 2, now).oneTimeMlKemPreKeyId)
-
-                val withClassical = BundleAssembler.withOneTimePreKey(
-                    assembled, 55, suite.keyAgreement.generateKeyPair().publicKey.copyBytes(),
-                )
-                val both = PreKeyBundle.decode(withClassical)
-                assertEquals(55, both.oneTimePreKeyId)
-                assertEquals(91, both.oneTimeMlKemPreKeyId)
-                verifier.verifyUpload(withClassical, "bob", 2, now)
-
-                val badUpload = dev.starken.e2ee.protocol.OneTimeMlKemPreKeyUpload(
-                    upload.id, upload.publicKey, upload.signature.also { it[0] = (it[0].toInt() xor 1).toByte() },
-                )
-                assertFailsWith<ProtocolError.InvalidSignature> {
-                    verifier.verifyOneTimeMlKemPreKeyUpload(
-                        suite.suiteId, "bob", 2, 22,
-                        identity.signing.publicKey.copyBytes(), identity.dh.publicKey.copyBytes(), badUpload,
-                    )
-                }
-            } finally {
-                record.close()
             }
+        } finally {
+            record.close()
         }
     }
 
